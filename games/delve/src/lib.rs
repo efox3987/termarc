@@ -121,9 +121,39 @@ fn at_end_screen(w: &World) -> bool {
     )
 }
 
+/// A checksum of the gameplay state (for verifying replays): the run's progress plus every
+/// creature's position and stats. Creatures are combined order-independently.
+pub fn checksum(world: &World) -> u64 {
+    use components::{Position, Stats};
+    let meta = world
+        .get_resource::<GameMeta>()
+        .map(|m| *m)
+        .unwrap_or_default();
+    let mut creatures = 0u64;
+    for (pos, stats) in world.query::<(&Position, &Stats)>().iter() {
+        creatures = creatures.wrapping_add(
+            StateHash::new()
+                .i64(pos.0.x.into())
+                .i64(pos.0.y.into())
+                .i64(stats.hp.into())
+                .i64(stats.max_hp.into())
+                .i64(stats.power.into())
+                .finish(),
+        );
+    }
+    StateHash::new()
+        .u64(meta.seed)
+        .i64(meta.depth.into())
+        .u64(meta.turns)
+        .u64(meta.pickups)
+        .u64(creatures)
+        .finish()
+}
+
 /// Add Delve to an app (which must already have a backend).
 pub fn configure(app: App, seed: u64) -> App {
     app.loop_mode(LoopMode::Reactive { max_wait: None })
+        .checksum(checksum)
         .with_plugin(DefaultPlugins)
         .with_actions(state::actions())
         .with_resource(GameConfig { seed, games: 0 })

@@ -12,6 +12,9 @@ pub enum Error {
     /// The application was configured incorrectly (e.g. a system ordering cycle).
     #[error("configuration error: {0}")]
     Config(String),
+    /// Malformed input data (e.g. a replay file).
+    #[error("parse error: {0}")]
+    Parse(String),
 }
 
 impl Error {
@@ -22,6 +25,10 @@ impl Error {
     /// Build a [`Error::Config`] from anything displayable.
     pub fn config(msg: impl fmt::Display) -> Self {
         Error::Config(msg.to_string())
+    }
+    /// Build a [`Error::Parse`] from anything displayable.
+    pub fn parse(msg: impl fmt::Display) -> Self {
+        Error::Parse(msg.to_string())
     }
 }
 

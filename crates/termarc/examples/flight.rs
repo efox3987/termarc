@@ -1,8 +1,8 @@
-//! Flight sandbox (Cavefall phases 0–5): a rigid-body ship drawn in Braille, flown with held
+//! Flight sandbox (Cavefall phases 0–6): a rigid-body ship drawn in Braille, flown with held
 //! keys through a destructible cave, landing on the pad. Thrust: w / Up. Rotate: a d /
-//! Left Right. f fires a mining charge along the nose (it blasts the first rock it hits). Space toggles thrust on terminals without
-//! key-release reporting. Esc quits.
-//! Run: `cargo run -p termarc --example flight`
+//! Left Right. f fires a mining charge along the nose (it blasts the first rock it hits).
+//! Space toggles thrust on terminals without key-release reporting. Esc quits.
+//! Run: `cargo run -p termarc --example flight [-- --record FILE | --replay FILE [--speed X]]`
 #![allow(missing_docs)]
 
 use termarc::prelude::*;
@@ -51,8 +51,34 @@ fn main() -> termarc::Result<()> {
         .with(KeyCode::Right, Ship::Right)
         .with(' ', Ship::ToggleThrust)
         .with('f', Ship::Blast);
-    App::new()
+    let mut app = App::new()
         .with_backend(TerminalBackend::new()?)
+        .checksum(|w| {
+            let mut h = StateHash::new().u64(w.resource::<Terrain>().solid_count() as u64);
+            for b in w.query::<&RigidBody>().with::<Player>().iter() {
+                h = h.f32(b.pos.x).f32(b.pos.y).f32(b.angle);
+            }
+            h.finish()
+        });
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let arg = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+    };
+    if let Some(path) = arg("--replay") {
+        let speed = arg("--speed").and_then(|s| s.parse().ok()).unwrap_or(1.0);
+        app = app.replay(
+            Recording::load(path)?,
+            ReplayOptions {
+                speed,
+                ..Default::default()
+            },
+        );
+    } else if let Some(path) = arg("--record") {
+        app = app.record_to(path);
+    }
+    app
         .loop_mode(LoopMode::Continuous { fps: 60 })
         .with_plugin(DefaultPlugins)
         .with_plugin(PhysicsPlugin::default())

@@ -104,6 +104,23 @@ crate doesn't depend on physics. Colors come from `ColorRamp`s quantized to a fe
 keeps terminal redraws cheap: the cross-crate blast test (500+ debris particles, rubble,
 destructible terrain) peaks at ~6 KB per frame and averages ~1.4 KB.
 
+## Record and replay (`termarc-engine::replay`)
+
+A frame's outcome depends only on the world before it, the input events it consumed and the
+time since the previous frame (`Time` starts with no previous reading, so only deltas matter;
+they decide how many fixed steps run). `App::record()` / `record_to(path)` stores per frame the
+delta (nanoseconds) and the consumed events, plus the start-up viewport and hold mode, in a
+line-based text format (`termarc-replay 1`). `App::replay(recording, options)` feeds those
+back instead of the clock and the backend's input; the backend still renders and can abort
+(close / ctrl+c). Playback speed only changes real-time pacing, never the result.
+`ReplayEnd::Continue` hands control back to live input with game time continuing smoothly.
+
+`App::checksum(fn(&World) -> u64)` (with the stable FNV `StateHash`) stores a state hash per
+frame while recording and verifies it while replaying; `ReplayStatus::diverged_at` names the
+first frame that differs. `record_to` also saves from `Drop`, so a session that panics leaves
+its recording behind for reproducing the bug. Requirements for exact replays: seeded RNGs, no
+wall-clock reads in systems, iteration in deterministic order (all termarc crates comply).
+
 ## State machine
 
 `State<S>` is a stack. `NextState` queues `set`, `push`, `pop`, `pop_to_bottom`, `reset`; transitions run

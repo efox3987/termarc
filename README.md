@@ -5,13 +5,14 @@ It ships with a terminal backend (crossterm) and a headless backend for tests, p
 a complete roguelike built on the engine.
 
 ```sh
-cargo run -p delve --release -- --seed 42     # play Delve
+cargo run -p delve --release -- --seed 42     # play Delve (add --record run.replay; later --replay run.replay --speed 4)
 cargo run -p termarc --example walker          # turn-based FOV demo
 cargo run -p termarc --example bouncing        # realtime fixed-timestep demo
 cargo run -p termarc-term --example term_smoke # terminal backend smoke test
 cargo run -p termarc --example canvas          # Braille particles + half-block sky
 cargo run -p termarc --example input_probe     # how this terminal reports held keys
 cargo run -p termarc --example flight          # fly, land and blast rock in a destructible cave, with exhaust, debris and sparks
+cargo run -p termarc --example flight -- --record run.replay   # ...and replay it with --replay run.replay --speed 2
 ./scripts/ci.sh                                # the full quality gate
 ```
 

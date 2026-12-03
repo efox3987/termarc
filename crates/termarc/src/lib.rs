@@ -58,8 +58,9 @@ pub mod prelude {
     };
     pub use termarc_engine::{
         Action, ActionMap, ActionState, App, AppExit, Clock, DefaultPlugins, HoldMode, Input,
-        IntoSystemConfig, Label, LoopMode, ManualClock, NextState, OnEnter, OnExit, Plugin, Redraw,
-        Stage, State, Time, Viewport, in_state, keys, resource_exists, state_in_stack,
+        IntoSystemConfig, Label, LoopMode, ManualClock, NextState, OnEnter, OnExit, Plugin,
+        Recording, Redraw, ReplayEnd, ReplayOptions, ReplayStatus, Stage, State, StateHash, Time,
+        Viewport, in_state, keys, resource_exists, state_in_stack,
     };
     pub use termarc_grid::{DijkstraMap, EnergyScheduler, Grid, astar, fov, line, mapgen};
     pub use termarc_input::{

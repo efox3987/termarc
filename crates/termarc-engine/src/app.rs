@@ -1,5 +1,6 @@
 use crate::Plugin;
 use crate::input::{Action, ActionMap, ActionState, HoldMode, Input};
+use crate::replay::{FrameRecord, Recording, ReplayEnd, ReplayOptions, ReplayStatus};
 use crate::schedule::{IntoSystemConfig, Schedule, Stage};
 use crate::state::{
     OnEnter, OnExit, StateSchedules, StateValue, apply_transitions, init_state, validate_state,
@@ -7,6 +8,7 @@ use crate::state::{
 use crate::time::{Clock, LoopMode, SystemClock, Time};
 use std::any::{Any, TypeId};
 use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
 use std::time::Duration;
 use termarc_core::{Error, Result, Size};
 use termarc_ecs::{Component, EventReader, Events, World};
@@ -103,6 +105,47 @@ pub struct App {
     started: bool,
     exit: bool,
     last_frame_start: Duration,
+    recorder: Option<Recorder>,
+    player: Option<Player>,
+    checksum: Option<fn(&World) -> u64>,
+    /// Nanoseconds subtracted from the clock for live frames (non-zero after a replay hands
+    /// control back, so game time continues smoothly).
+    time_offset: i128,
+}
+
+/// Collects frames while recording; saves to `path` on exit, and on drop (so a panicking
+/// session still leaves its recording behind).
+struct Recorder {
+    rec: Recording,
+    last: Option<Duration>,
+    path: Option<PathBuf>,
+    saved: bool,
+}
+
+impl Recorder {
+    fn save(&mut self) -> Result<()> {
+        if let Some(path) = &self.path {
+            self.rec.save(path)?;
+            self.saved = true;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        if !self.saved {
+            let _ = self.save();
+        }
+    }
+}
+
+struct Player {
+    rec: Recording,
+    opts: ReplayOptions,
+    next: usize,
+    now: Duration,
+    done: bool,
 }
 
 impl Default for App {
@@ -143,6 +186,10 @@ impl App {
             started: false,
             exit: false,
             last_frame_start: Duration::ZERO,
+            recorder: None,
+            player: None,
+            checksum: None,
+            time_offset: 0,
         }
     }
 
@@ -162,6 +209,67 @@ impl App {
     /// Set how frames are paced.
     pub fn loop_mode(mut self, mode: LoopMode) -> Self {
         self.loop_mode = mode;
+        self
+    }
+
+    /// Record the session in memory (see [`App::recording`]).
+    pub fn record(mut self) -> Self {
+        self.recorder = Some(Recorder {
+            rec: Recording::new(Size::new(80, 24), HoldMode::Repeat),
+            last: None,
+            path: None,
+            saved: false,
+        });
+        self
+    }
+
+    /// Record the session and save it to `path` when the app exits, or is dropped (including
+    /// while unwinding from a panic).
+    pub fn record_to(self, path: impl Into<PathBuf>) -> Self {
+        let mut app = self.record();
+        if let Some(r) = &mut app.recorder {
+            r.path = Some(path.into());
+        }
+        app
+    }
+
+    /// Attach a metadata value to the recording (e.g. the game's seed). No-op when not
+    /// recording.
+    pub fn set_recording_meta(&mut self, key: impl Into<String>, value: impl Into<String>) {
+        if let Some(r) = &mut self.recorder {
+            r.rec.set_meta(key, value);
+        }
+    }
+
+    /// The recording so far, if recording.
+    pub fn recording(&self) -> Option<&Recording> {
+        self.recorder.as_ref().map(|r| &r.rec)
+    }
+
+    /// Save the recording now (to the `record_to` path).
+    pub fn save_recording(&mut self) -> Result<()> {
+        self.recorder.as_mut().map_or(Ok(()), Recorder::save)
+    }
+
+    /// Replay a recording instead of reading input from the backend. The backend still renders
+    /// (watch the replay) and can abort it (close / ctrl+c). A [`ReplayStatus`] resource tracks
+    /// progress. The game must be set up exactly as when recording (same seed and settings).
+    pub fn replay(mut self, recording: Recording, options: ReplayOptions) -> Self {
+        self.player = Some(Player {
+            rec: recording,
+            opts: options,
+            next: 0,
+            now: Duration::ZERO,
+            done: false,
+        });
+        self
+    }
+
+    /// Checksum the game state after every frame: stored when recording, verified when
+    /// replaying (the first mismatch is reported in [`ReplayStatus::diverged_at`]). Hash only
+    /// gameplay state, e.g. with [`StateHash`](crate::StateHash).
+    pub fn checksum(mut self, f: fn(&World) -> u64) -> Self {
+        self.checksum = Some(f);
         self
     }
 
@@ -320,6 +428,11 @@ impl App {
         if self.started {
             return Ok(());
         }
+        if self.recorder.is_some() && self.player.is_some() {
+            return Err(Error::config(
+                "an app can't record and replay at the same time",
+            ));
+        }
         for s in &mut self.stages {
             s.prepare()?;
         }
@@ -337,6 +450,24 @@ impl App {
             };
             self.world.resource_mut::<Input>().set_hold_mode(mode);
         }
+        if let Some(p) = &self.player {
+            // gameplay must see what the recording saw, whatever this backend is
+            self.world.resource_mut::<Viewport>().size = p.rec.viewport;
+            self.world
+                .resource_mut::<Input>()
+                .set_hold_mode(p.rec.hold_mode);
+            if let Some(b) = &mut self.backend {
+                b.invalidate();
+            }
+            self.world.insert_resource(ReplayStatus {
+                total: p.rec.frames.len(),
+                ..Default::default()
+            });
+        }
+        if let Some(r) = &mut self.recorder {
+            r.rec.viewport = self.world.resource::<Viewport>().size;
+            r.rec.hold_mode = self.world.resource::<Input>().hold_mode();
+        }
         self.started = true;
         self.last_frame_start = self.clock.now();
         self.stages[Stage::Startup.index()].run(&mut self.world);
@@ -347,10 +478,19 @@ impl App {
     }
 
     /// Run exactly one frame (pulling any input the backend has ready, without waiting).
+    /// Does nothing once the app has exited.
     pub fn step(&mut self) -> Result<()> {
         self.start()?;
+        if self.exit {
+            return Ok(());
+        }
         self.drain_backend()?;
         self.run_frame()
+    }
+
+    /// Whether the app has exited (an [`AppExit`] was handled, or a replay ended).
+    pub fn has_exited(&self) -> bool {
+        self.exit
     }
 
     /// Run frames until `cond` holds or `max` frames have run. Returns frames run.
@@ -373,7 +513,8 @@ impl App {
         }
         let result = self.run_loop();
         let shutdown = self.backend.as_mut().map_or(Ok(()), |b| b.shutdown());
-        result.and(shutdown)
+        let saved = self.save_recording();
+        result.and(shutdown).and(saved)
     }
 
     fn run_loop(&mut self) -> Result<()> {
@@ -392,6 +533,25 @@ impl App {
         let Some(b) = self.backend.as_mut() else {
             return Ok(());
         };
+        if let Some(p) = self.player.as_ref().filter(|p| !p.done) {
+            // pace playback in real time; only the look changes, never the result
+            if p.opts.speed > 0.0 && !first {
+                let gap = p.rec.frames.get(p.next).map_or(Duration::ZERO, |f| f.delta);
+                let wait = gap.div_f32(p.opts.speed).min(p.opts.max_wait);
+                let deadline = self.last_frame_start + wait;
+                loop {
+                    let now = self.clock.now();
+                    if now >= deadline {
+                        break;
+                    }
+                    match b.poll(Some(deadline - now))? {
+                        Some(ev) => self.pending_input.push_back(ev),
+                        None => break,
+                    }
+                }
+            }
+            return Ok(());
+        }
         match self.loop_mode {
             LoopMode::Reactive { max_wait } => {
                 let redraw = self.world.resource::<Redraw>().requested;
@@ -446,15 +606,94 @@ impl App {
         }
     }
 
+    /// This frame's game time and input: from the replay, or live (recording it if asked).
+    fn frame_source(&mut self) -> Option<(Duration, Vec<InputEvent>)> {
+        let real = self.clock.now();
+        self.last_frame_start = real;
+        if self.player.as_ref().is_some_and(|p| !p.done) {
+            let live = self.take_frame_input();
+            let abort = live.iter().any(|e| {
+                matches!(e, InputEvent::CloseRequested)
+                    || *e == InputEvent::Key(KeyEvent::ctrl('c'))
+            });
+            if abort {
+                self.exit = true;
+                return None;
+            }
+            let p = self.player.as_mut().expect("checked");
+            let frame = &p.rec.frames.get(p.next)?;
+            p.now += frame.delta;
+            p.next += 1;
+            return Some((p.now, frame.events.clone()));
+        }
+        let now = Duration::from_nanos((real.as_nanos() as i128 - self.time_offset).max(0) as u64);
+        let events = self.take_frame_input();
+        if let Some(r) = &mut self.recorder {
+            let delta = r.last.map_or(Duration::ZERO, |l| now.saturating_sub(l));
+            r.last = Some(now);
+            r.rec.frames.push(FrameRecord {
+                delta,
+                events: events.clone(),
+                checksum: None,
+            });
+        }
+        Some((now, events))
+    }
+
+    /// After a frame: checksums, replay progress and hand-over.
+    fn finish_frame(&mut self) {
+        let hash = self.checksum.map(|f| f(&self.world));
+        if let (Some(h), Some(r)) = (hash, &mut self.recorder)
+            && let Some(f) = r.rec.frames.last_mut()
+        {
+            f.checksum = Some(h);
+        }
+        let Some(p) = self.player.as_mut().filter(|p| !p.done) else {
+            return;
+        };
+        let index = p.next - 1;
+        let expected = p.rec.frames[index].checksum;
+        let finished = p.next >= p.rec.frames.len();
+        {
+            let mut status = self.world.resource_mut::<ReplayStatus>();
+            status.frame = p.next;
+            if let (Some(h), Some(e)) = (hash, expected)
+                && h != e
+                && status.diverged_at.is_none()
+            {
+                log::warn!("replay diverged at frame {index}: checksum {h:x}, recorded {e:x}");
+                status.diverged_at = Some(index);
+            }
+            status.finished = finished;
+        }
+        if finished {
+            p.done = true;
+            match p.opts.at_end {
+                ReplayEnd::Exit => self.exit = true,
+                ReplayEnd::Continue => {
+                    // continue game time from where the replay left it
+                    self.time_offset =
+                        self.clock.now().as_nanos() as i128 - p.now.as_nanos() as i128;
+                }
+            }
+        }
+    }
+
     fn run_frame(&mut self) -> Result<()> {
-        let now = self.clock.now();
-        self.last_frame_start = now;
+        let Some((now, frame_input)) = self.frame_source() else {
+            if self.player.as_ref().is_some_and(|p| !p.done) && !self.exit {
+                // a replay with no frames at all
+                self.player.as_mut().expect("checked").done = true;
+                self.exit = self.player.as_ref().expect("checked").opts.at_end == ReplayEnd::Exit;
+            }
+            return Ok(());
+        };
         self.world.update_events();
         let steps = self.world.resource_mut::<Time>().tick(now);
         self.world.resource_mut::<Redraw>().requested = false;
         self.world.resource_mut::<Input>().begin_frame(now);
 
-        for ev in self.take_frame_input() {
+        for ev in frame_input {
             match ev {
                 InputEvent::Resize(size) => {
                     self.world.resource_mut::<Viewport>().size = size;
@@ -501,6 +740,7 @@ impl App {
         {
             self.exit = true;
         }
+        self.finish_frame();
         Ok(())
     }
 }
