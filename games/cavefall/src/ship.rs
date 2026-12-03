@@ -66,6 +66,8 @@ pub struct Ship {
     pub tipped: f32,
     /// The pad the ship has landed on (until it lifts off).
     pub landed_on: Option<usize>,
+    /// Rescued miners aboard.
+    pub passengers: u32,
 }
 
 impl Default for Ship {
@@ -76,6 +78,7 @@ impl Default for Ship {
             settle: 0.0,
             tipped: 0.0,
             landed_on: None,
+            passengers: 0,
         }
     }
 }
@@ -115,14 +118,15 @@ pub fn fly(world: &mut World) {
     let dt = world.resource::<Time>().fixed_delta.as_secs_f32();
     for (body, ship) in world.query::<(&mut RigidBody, &mut Ship)>().iter() {
         ship.thrusting = (c.thrust || c.latched) && ship.fuel > 0.0;
+        let load = crate::rescue::load_factor(ship.passengers);
         if ship.thrusting {
             ship.fuel = (ship.fuel - tuning::BURN * dt).max(0.0);
             let nose = body.dir_to_world(Vec2::new(0.0, -1.0));
-            body.apply_force(nose * tuning::THRUST);
+            body.apply_force(nose * (tuning::THRUST * load));
         }
         match (c.left, c.right) {
-            (true, false) => body.apply_torque(-tuning::TORQUE),
-            (false, true) => body.apply_torque(tuning::TORQUE),
+            (true, false) => body.apply_torque(-tuning::TORQUE * load),
+            (false, true) => body.apply_torque(tuning::TORQUE * load),
             _ => {}
         }
     }

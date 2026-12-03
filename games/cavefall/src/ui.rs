@@ -5,6 +5,7 @@ use termarc::render::ui as widgets;
 
 use crate::camera::Camera;
 use crate::level::{Level, PadKind};
+use crate::rescue::{CAPACITY, Miner, Rescue, Toast};
 use crate::ship::{OUTLINE, Ship, tuning};
 use crate::{GameState, Session};
 
@@ -12,6 +13,8 @@ use crate::{GameState, Session};
 pub const ROCK: Color = Color::rgb(150, 115, 80);
 /// Loose rubble colour.
 pub const RUBBLE: Color = Color::rgb(185, 150, 110);
+/// Stranded miners.
+pub const MINER: Color = Color::rgb(255, 235, 120);
 /// The bedrock frame.
 pub const FRAME: Color = Color::rgb(90, 90, 105);
 
@@ -21,6 +24,7 @@ pub fn pad_color(kind: PadKind) -> Color {
         PadKind::Start => Color::rgb(120, 160, 255),
         PadKind::Fuel => Color::rgb(60, 220, 220),
         PadKind::Target => Color::rgb(255, 90, 220),
+        PadKind::Rescue => Color::rgb(255, 200, 60),
     }
 }
 
@@ -77,6 +81,26 @@ pub fn draw(w: &mut World) {
     }
     w.resource::<Particles>()
         .draw_braille(&mut canvas, alpha, origin);
+    // miners: a 3-dot-tall figure; waving while waiting, legs moving while walking
+    let blink = (w.resource::<Time>().elapsed.as_millis() / 300) % 2 == 0;
+    {
+        let level = w.resource::<Level>();
+        for m in w.query::<&Miner>().iter() {
+            let top = level.pads[m.pad].top as f32;
+            let feet = (Vec2::new(m.x, top - 1.0) - origin).floor_point();
+            let c = MINER;
+            canvas.set(feet + Point::new(0, -2), c); // head
+            canvas.set(feet + Point::new(0, -1), c); // body
+            let (arm, legs) = if m.walking {
+                (-1, if blink { [-1, 1] } else { [0, 0] })
+            } else {
+                (if blink { -2 } else { -1 }, [-1, 1])
+            };
+            canvas.set(feet + Point::new(1, arm), c);
+            canvas.set(feet + Point::new(legs[0], 0), c);
+            canvas.set(feet + Point::new(legs[1], 0), c);
+        }
+    }
     if let Some((b, s)) = &ship {
         let (pos, angle) = b.interpolated(alpha);
         let color = if s.fuel < 20.0 {
@@ -144,12 +168,43 @@ fn draw_hud(w: &World, ship: Option<(RigidBody, Ship)>, size: Size, origin: Vec2
         };
         put(&mut l, format!("TILT {tilt:+4.0}°"), tilt_color);
     }
+    let rescue = *w.resource::<Rescue>();
+    let aboard = ship.map_or(0, |(_, s)| s.passengers);
+    put(
+        &mut l,
+        format!("MINERS {}/{} ▲{aboard}", rescue.rescued, rescue.total),
+        MINER,
+    );
     put(&mut l, "♥".repeat(session.lives as usize), Color::RED);
     put(&mut l, format!("CAVE {}", level.number), Color::GREY);
     put(&mut l, format!("SCORE {}", session.score), Color::WHITE);
 
-    // where is the target pad?
-    let target = level.pad(PadKind::Target).approach();
+    let toast = w.resource::<Toast>();
+    if toast.timer > 0.0 {
+        widgets::centered_text(
+            &mut l,
+            Rect::new(0, 1, i32::from(size.w), 1),
+            &toast.text,
+            Style::fg(MINER).with(Attrs::BOLD),
+        );
+    }
+
+    // point to the nearest waiting miner while there are free seats, otherwise to base
+    let from = ship.map_or(origin, |(b, _)| b.pos);
+    let waiting = if aboard < CAPACITY {
+        w.query::<&Miner>()
+            .iter()
+            .map(|m| level.pads[m.pad])
+            .min_by(|a, b| {
+                let da = Vec2::from(a.approach()).distance(from);
+                let db = Vec2::from(b.approach()).distance(from);
+                da.total_cmp(&db)
+            })
+    } else {
+        None
+    };
+    let goal = waiting.unwrap_or(*level.pad(PadKind::Target));
+    let target = goal.approach();
     let rel = Vec2::from(target) - origin;
     let (vw, vh) = (f32::from(view.w), f32::from(view.h));
     if rel.x < 0.0 || rel.y < 0.0 || rel.x >= vw || rel.y >= vh {
@@ -164,7 +219,7 @@ fn draw_hud(w: &World, ship: Option<(RigidBody, Ship)>, size: Size, origin: Vec2
         l.text(
             cell,
             arrows[octant as usize].to_string(),
-            Style::fg(pad_color(PadKind::Target)).with(Attrs::BOLD),
+            Style::fg(pad_color(goal.kind)).with(Attrs::BOLD),
         );
     }
 }
@@ -178,7 +233,11 @@ fn draw_overlay(w: &World, state: GameState, size: Size) {
         GameState::Title => vec![
             ("C A V E F A L L".into(), Color::rgb(255, 180, 60)),
             (String::new(), Color::WHITE),
-            ("Fly the lander to the magenta pad.".into(), Color::WHITE),
+            (
+                "Rescue the miners stranded on yellow pads".into(),
+                Color::WHITE,
+            ),
+            ("and bring them to the magenta base.".into(), Color::WHITE),
             (
                 "Refuel on cyan pads. Land slowly and upright.".into(),
                 Color::WHITE,
@@ -221,6 +280,17 @@ fn draw_overlay(w: &World, state: GameState, size: Size) {
         }
         GameState::LevelComplete => vec![
             (format!("CAVE {level_no} CLEARED"), Color::GREEN),
+            (
+                {
+                    let r = w.resource::<Rescue>();
+                    if r.lost > 0 {
+                        format!("miners rescued {}/{} ({} lost)", r.rescued, r.total, r.lost)
+                    } else {
+                        format!("miners rescued {}/{}", r.rescued, r.total)
+                    }
+                },
+                MINER,
+            ),
             (format!("landing bonus {}", session.bonus), Color::WHITE),
             (format!("score {}", session.score), Color::WHITE),
             (String::new(), Color::WHITE),

@@ -30,8 +30,10 @@ pub enum PadKind {
     Start,
     /// Refuel stop.
     Fuel,
-    /// Land here to finish the level.
+    /// Land here to finish the level (and to drop off rescued miners): the base.
     Target,
+    /// Miners are stranded here.
+    Rescue,
 }
 
 /// A landing pad: a flat bedrock strip.
@@ -74,8 +76,10 @@ pub struct Level {
     pub number: u32,
     /// Generation seed.
     pub seed: u64,
-    /// Pads: start, fuel stop(s), target, in that order.
+    /// Pads: start, fuel, target, then rescue pads.
     pub pads: Vec<Pad>,
+    /// One entry per stranded miner: the index of the pad they wait on.
+    pub miners: Vec<usize>,
 }
 
 impl Level {
@@ -125,14 +129,43 @@ pub fn generate(seed: u64, number: u32) -> (Terrain, Level) {
         };
         sites.push(site);
     }
+    let mut kinds = kinds.to_vec();
+    // one or two rescue pads anywhere, as far from the other pads as those are from each other
+    for _ in 0..2 {
+        let apart = |p: &Point, sites: &[Point]| sites.iter().all(|s| (p.x - s.x).abs() >= 4);
+        let candidates: Vec<Point> = coarse
+            .points()
+            .filter(|p| p.x >= 3 && p.x < cw - 3 && p.y >= 3 && p.y <= ch - 3)
+            .filter(|p| apart(p, &sites))
+            .filter(|p| !wall(&coarse, *p) && !wall(&coarse, *p + Point::new(0, -1)))
+            .filter(|p| wall(&coarse, *p + Point::new(0, 1)))
+            .collect();
+        let site = match rng.choose(&candidates) {
+            Some(p) => Some(*p),
+            None => {
+                let free: Vec<i32> = (3..cw - 3)
+                    .filter(|x| apart(&Point::new(*x, 0), &sites))
+                    .collect();
+                rng.choose(&free)
+                    .map(|x| Point::new(*x, rng.range(4, ch - 3)))
+            }
+        };
+        if let Some(site) = site {
+            sites.push(site);
+            kinds.push(PadKind::Rescue);
+        }
+    }
     // make every site a floor cell with headroom and rock beneath, and link them
     for s in &sites {
         coarse.set(*s, MapTile::Floor);
         coarse.set(*s + Point::new(0, -1), MapTile::Floor);
         coarse.set(*s + Point::new(0, 1), MapTile::Wall);
     }
-    let mut route: Vec<Point> = vec![sites[0]];
-    for pair in sites.windows(2) {
+    // tunnels link every pad, left to right
+    let mut ordered = sites.clone();
+    ordered.sort_by_key(|p| (p.x, p.y));
+    let mut route: Vec<Point> = vec![ordered[0]];
+    for pair in ordered.windows(2) {
         let from = pair[0] + Point::new(0, -1);
         let to = pair[1] + Point::new(0, -1);
         let path = astar(
@@ -203,7 +236,7 @@ pub fn generate(seed: u64, number: u32) -> (Terrain, Level) {
     // pads: a chamber above a flat bedrock strip on a rock foundation
     let pads: Vec<Pad> = sites
         .iter()
-        .zip(kinds)
+        .zip(kinds.iter().copied())
         .map(|(s, kind)| Pad {
             kind,
             x: s.x * CELL + CELL / 2,
@@ -237,7 +270,23 @@ pub fn generate(seed: u64, number: u32) -> (Terrain, Level) {
     }
     t.detach_floating();
     t.take_dirty();
-    (t, Level { number, seed, pads })
+    let mut miners = Vec::new();
+    for (i, pad) in pads.iter().enumerate() {
+        if pad.kind == PadKind::Rescue {
+            for _ in 0..rng.range(1, 3) {
+                miners.push(i);
+            }
+        }
+    }
+    (
+        t,
+        Level {
+            number,
+            seed,
+            pads,
+            miners,
+        },
+    )
 }
 
 /// Cells where the ship's centre can be: at least [`SHIP_CLEARANCE`] dots (Chebyshev) from rock.
@@ -298,7 +347,16 @@ mod tests {
         fn every_level_is_flyable_and_well_formed(seed in any::<u64>(), number in 1u32..20) {
             let (t, level) = generate(seed, number);
             prop_assert!(flyable(&t, &level), "seed {seed} level {number} not flyable");
-            prop_assert_eq!(level.pads.len(), 3);
+            let rescue = level.pads.iter().filter(|p| p.kind == PadKind::Rescue).count();
+            prop_assert!((1..=2).contains(&rescue), "{rescue} rescue pads");
+            prop_assert_eq!(level.pads.len(), 3 + rescue);
+            prop_assert!(!level.miners.is_empty() && level.miners.len() <= 2 * rescue);
+            prop_assert!(level.miners.iter().all(|i| level.pads[*i].kind == PadKind::Rescue));
+            for (i, a) in level.pads.iter().enumerate() {
+                for b in &level.pads[i + 1..] {
+                    prop_assert!((a.x - b.x).abs() >= 32, "pads overlap: {a:?} {b:?}");
+                }
+            }
             prop_assert!(t.is_fully_supported(), "nothing floating at the start");
             for pad in &level.pads {
                 // flat bedrock surface with open air above

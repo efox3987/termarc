@@ -1,121 +1,13 @@
 //! Cavefall gameplay through the real app: a hand-built cave with known geometry.
 #![allow(missing_docs)]
 
-use cavefall::level::{Level, Pad, PadKind};
-use cavefall::ship::{CrashCause, Ship, tuning};
-use cavefall::{GameState, Session, enter_level};
-use std::time::Duration;
-use termarc::physics::Tile;
+mod common;
+
+use cavefall::GameState;
+use cavefall::level::{Level, PadKind};
+use cavefall::ship::{CrashCause, tuning};
+use common::Game;
 use termarc::prelude::*;
-
-const STEP: Duration = Duration::from_nanos(16_666_667);
-
-struct Game {
-    app: App,
-    clock: ManualClock,
-}
-
-/// A 200×100 room: bedrock frame, rock floor at y=80, three pads on the floor, a pillar.
-fn test_cave() -> (Terrain, Level) {
-    let mut t = Terrain::new(200, 100);
-    t.fill(Rect::new(0, 80, 200, 20), true);
-    t.fill(Rect::new(150, 30, 8, 50), true); // pillar on the floor, right of the fuel pad
-    for r in [
-        Rect::new(0, 0, 200, 2),
-        Rect::new(0, 98, 200, 2),
-        Rect::new(0, 0, 2, 100),
-        Rect::new(198, 0, 2, 100),
-    ] {
-        t.fill_tile(r, Tile::Bedrock);
-    }
-    let pads = vec![
-        Pad {
-            kind: PadKind::Start,
-            x: 30,
-            top: 80,
-        },
-        Pad {
-            kind: PadKind::Fuel,
-            x: 100,
-            top: 80,
-        },
-        Pad {
-            kind: PadKind::Target,
-            x: 180,
-            top: 80,
-        },
-    ];
-    for p in &pads {
-        t.fill_tile(p.rect(), Tile::Bedrock);
-    }
-    t.take_dirty();
-    (
-        t,
-        Level {
-            number: 1,
-            seed: 0,
-            pads,
-        },
-    )
-}
-
-impl Game {
-    fn new() -> Game {
-        let clock = ManualClock::new();
-        let mut app = cavefall::configure(App::headless(80, 24).clock(clock.clone()), 1);
-        app.step().unwrap();
-        let mut g = Game { app, clock };
-        g.key(KeyCode::Enter);
-        assert_eq!(g.state(), GameState::Playing);
-        let (t, l) = test_cave();
-        enter_level(g.app.world_mut(), t, l);
-        g
-    }
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            self.clock.advance(STEP);
-            self.app.step().unwrap();
-        }
-    }
-    fn seconds(&mut self, s: f32) {
-        self.frames((s * 60.0) as usize);
-    }
-    fn key(&mut self, k: impl Into<KeyEvent>) {
-        self.app.press(k);
-        self.frames(1);
-    }
-    fn state(&self) -> GameState {
-        *self.app.world().resource::<State<GameState>>().get()
-    }
-    fn session(&self) -> Session {
-        *self.app.world().resource::<Session>()
-    }
-    fn ship(&self) -> Option<(RigidBody, Ship)> {
-        self.app
-            .world()
-            .query::<(&RigidBody, &Ship)>()
-            .iter()
-            .next()
-            .map(|(b, s)| (*b, *s))
-    }
-    /// Place the ship somewhere, moving and tilted as given.
-    fn place(&mut self, pos: Vec2, vel: Vec2, angle: f32) {
-        let w = self.app.world();
-        for (b, _) in w.query::<(&mut RigidBody, &Ship)>().iter() {
-            b.teleport(pos, angle);
-            b.set_velocity(vel);
-            b.ang_vel = 0.0;
-        }
-    }
-    fn set_fuel(&mut self, fuel: f32) {
-        for s in self.app.world().query::<&mut Ship>().iter() {
-            s.fuel = fuel;
-        }
-    }
-    fn pad(&self, kind: PadKind) -> Pad {
-        *self.app.world().resource::<Level>().pad(kind)
-    }
-}
 
 #[test]
 fn ship_rests_on_the_start_pad() {

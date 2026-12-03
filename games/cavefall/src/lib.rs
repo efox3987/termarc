@@ -6,6 +6,7 @@
 
 pub mod camera;
 pub mod level;
+pub mod rescue;
 pub mod ship;
 pub mod ui;
 
@@ -13,6 +14,7 @@ use termarc::prelude::*;
 
 use camera::Camera;
 use level::{Level, PadKind};
+use rescue::{Rescue, Toast};
 use ship::{Controls, CrashCause, Outcome, Ship, tuning};
 
 /// Lives at the start of a run.
@@ -150,12 +152,15 @@ pub fn configure(app: App, seed: u64) -> App {
         .with_resource(Controls::default())
         .with_resource(Camera::default())
         .with_resource(Referee::default())
+        .with_resource(Rescue::default())
+        .with_resource(Toast::default())
         .with_state(GameState::Title)
         .with_system(Stage::Startup, |w: &mut World| {
             install_effects(w);
             load_level(w, 1);
         })
         .with_system(Stage::PreUpdate, read_controls)
+        .with_system(Stage::Update, rescue::tick_toast)
         .with_system(
             Stage::Update,
             title_input.run_if(in_state(GameState::Title)),
@@ -193,6 +198,12 @@ pub fn configure(app: App, seed: u64) -> App {
     app.add_system(
         Stage::FixedUpdate,
         respawn_timer.run_if(in_state(GameState::Crashed)),
+    );
+    app.add_system(
+        Stage::FixedUpdate,
+        rescue::walk
+            .run_if(in_state(GameState::Playing))
+            .after(referee),
     );
     app
 }
@@ -247,6 +258,8 @@ pub fn enter_level(w: &mut World, terrain: Terrain, level: Level) {
     w.insert_resource(level);
     w.resource_mut::<Session>().checkpoint = start;
     spawn_ship(w);
+    rescue::spawn_miners(w);
+    *w.resource_mut::<Toast>() = Toast::default();
     w.resource_mut::<Camera>().reset();
 }
 
@@ -376,18 +389,41 @@ fn referee(w: &mut World) {
             let fuel_left = ship.fuel;
             ship.fuel = tuning::MAX_FUEL;
             let kind = w.resource::<Level>().pads[i].kind;
-            let mut s = w.resource_mut::<Session>();
+            w.resource_mut::<Session>().checkpoint = i;
             if kind == PadKind::Target {
-                s.bonus = 1_000 + (fuel_left as u64) * 10;
-                s.score += s.bonus;
-                drop(s);
-                w.resource_mut::<NextState<GameState>>()
-                    .set(GameState::LevelComplete);
-            } else {
-                s.checkpoint = i;
+                // drop off passengers; the cave is done once nobody is left waiting or aboard
+                let delivered = std::mem::take(&mut ship.passengers);
+                let outstanding = {
+                    let mut r = w.resource_mut::<Rescue>();
+                    r.rescued += delivered;
+                    r.outstanding()
+                };
+                let mut s = w.resource_mut::<Session>();
+                s.score += u64::from(delivered) * rescue::RESCUE_POINTS;
+                if outstanding == 0 {
+                    s.bonus = 1_000 + (fuel_left as u64) * 10;
+                    s.score += s.bonus;
+                    drop(s);
+                    w.resource_mut::<NextState<GameState>>()
+                        .set(GameState::LevelComplete);
+                } else {
+                    drop(s);
+                    let msg = if delivered > 0 {
+                        format!(
+                            "{delivered} rescued (+{}), {outstanding} still waiting",
+                            u64::from(delivered) * rescue::RESCUE_POINTS
+                        )
+                    } else {
+                        format!("{outstanding} miner(s) still waiting")
+                    };
+                    w.resource_mut::<Toast>().show(msg);
+                }
             }
         }
         Outcome::Crashed(cause, speed) => {
+            if ship.passengers > 0 {
+                w.resource_mut::<Rescue>().lost += ship.passengers;
+            }
             explode(w, body.pos, body.vel);
             w.despawn(ship_e);
             let mut s = w.resource_mut::<Session>();
@@ -458,7 +494,20 @@ pub fn checksum(w: &World) -> u64 {
         h = h.u64(t.solid_count() as u64);
     }
     for (b, s) in w.query::<(&RigidBody, &Ship)>().iter() {
-        h = h.f32(b.pos.x).f32(b.pos.y).f32(b.angle).f32(s.fuel);
+        h = h
+            .f32(b.pos.x)
+            .f32(b.pos.y)
+            .f32(b.angle)
+            .f32(s.fuel)
+            .u64(u64::from(s.passengers));
     }
+    if let Some(r) = w.get_resource::<Rescue>() {
+        h = h.u64(u64::from(r.rescued)).u64(u64::from(r.lost));
+    }
+    let mut miners = 0u64;
+    for m in w.query::<&rescue::Miner>().iter() {
+        miners = miners.wrapping_add(StateHash::new().f32(m.x).u64(m.pad as u64).finish());
+    }
+    h = h.u64(miners);
     h.finish()
 }

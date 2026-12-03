@@ -131,6 +131,10 @@ checks over thousands of seeds that every level is flyable (a clearance flood fi
 start reaches every pad). The ship is a compound collider (hull + two feet); `ship::judge`
 turns each fixed step's collision events and contacts into flying / landed (once per
 touchdown, on a pad or bare rock) / crashed (hard landing, hull strike, tipping over, rubble).
+Each cave also has one or two rescue pads with stranded miners (`rescue` module): landing on
+their pad makes them walk over and board (3 seats; each passenger weakens engine and rotation by
+20%), leaving early sends them back, landing at the base delivers them (500 each), and the cave
+is cleared once nobody is left waiting or aboard; a crash loses everyone aboard.
 All gameplay runs in `FixedUpdate`, so sessions replay exactly (`--record` / `--replay`).
 The camera scrolls in whole-cell steps outside a dead zone; a random-pilot session averages
 ~0.3 KB per frame of terminal output.

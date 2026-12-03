@@ -6,7 +6,7 @@ a complete roguelike built on the engine.
 
 ```sh
 cargo run -p delve --release -- --seed 42     # play Delve (add --record run.replay; later --replay run.replay --speed 4)
-cargo run -p cavefall --release               # play Cavefall: fly a lander through procedural caves
+cargo run -p cavefall --release               # play Cavefall: fly a lander through procedural caves, rescue miners
 cargo run -p termarc --example walker          # turn-based FOV demo
 cargo run -p termarc --example bouncing        # realtime fixed-timestep demo
 cargo run -p termarc-term --example term_smoke # terminal backend smoke test

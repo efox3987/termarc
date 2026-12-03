@@ -125,6 +125,16 @@ fn check_invariants(app: &App, frame: usize) {
     }
     let p = w.resource::<Particles>();
     assert!(p.len() <= p.capacity());
+    // every miner is somewhere: waiting, aboard, rescued or lost
+    let r = *w.resource::<cavefall::rescue::Rescue>();
+    let waiting = w.query::<&cavefall::rescue::Miner>().iter().count() as u32;
+    let aboard: u32 = ships.iter().map(|(_, s)| s.passengers).sum();
+    assert!(aboard <= cavefall::rescue::CAPACITY);
+    assert_eq!(
+        waiting + aboard + r.rescued + r.lost,
+        r.total,
+        "frame {frame}: miners accounted for"
+    );
 }
 
 fn soak(seed: u64, frames: usize) -> (u64, usize, usize) {
