@@ -1,0 +1,8 @@
+---
+source: crates/termarc-render/src/canvas.rs
+expression: render_braille(&c)
+---
+⠉⠒⠤⣀      ⡠⠒⠒⠢⡀
+    ⠉⠒⠤⣀ ⡎    ⠈⡆
+        ⠉⠳⡤⣀  ⡠⠃
+⣿⣿⣿       ⠈⠒⠛⠚⠤⣀

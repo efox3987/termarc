@@ -62,8 +62,8 @@ pub mod prelude {
         InputEvent, KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseKind,
     };
     pub use termarc_render::{
-        Backend, BorderStyle, Camera, CellBuffer, ColorDepth, Frame, HeadlessBackend, LayerMut,
-        Line, Span, Style, ui,
+        Backend, BorderStyle, BrailleCanvas, Camera, CellBuffer, ColorDepth, Frame,
+        HalfBlockCanvas, HeadlessBackend, LayerMut, Line, Span, Style, ui,
     };
     #[cfg(feature = "term")]
     pub use termarc_term::TerminalBackend;
