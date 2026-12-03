@@ -5,6 +5,7 @@ use termarc::render::ui as widgets;
 
 use crate::camera::Camera;
 use crate::level::{Level, PadKind};
+use crate::progress::HighScores;
 use crate::rescue::{CAPACITY, Miner, Rescue, Toast};
 use crate::ship::{OUTLINE, Ship, tuning};
 use crate::{GameState, Session};
@@ -252,6 +253,45 @@ fn draw_hud(w: &World, ship: Option<(RigidBody, Ship)>, size: Size, origin: Vec2
     }
 }
 
+/// `label ........ points`, fixed width so the tally lines up.
+fn tally_line(label: &str, points: u64) -> String {
+    let points = points.to_string();
+    let dots = 34usize.saturating_sub(widgets::str_width(label) + points.len() + 2);
+    format!("{label} {} {points}", ".".repeat(dots))
+}
+
+/// `m:ss`.
+fn clock(seconds: f32) -> String {
+    let s = seconds.max(0.0) as u32;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// The high-score table, the run that just ended highlighted.
+fn score_table(scores: &HighScores) -> Vec<(String, Color)> {
+    if scores.entries.is_empty() {
+        return Vec::new();
+    }
+    let mut v = vec![("HIGH SCORES".to_string(), Color::rgb(255, 180, 60))];
+    for (i, e) in scores.entries.iter().enumerate() {
+        let mark = if scores.last == Some(i) { '▶' } else { ' ' };
+        v.push((
+            format!(
+                "{mark} {}. {:>7}  cave {:<2}  seed {}",
+                i + 1,
+                e.score,
+                e.cave,
+                e.seed
+            ),
+            if scores.last == Some(i) {
+                Color::GREEN
+            } else {
+                Color::WHITE
+            },
+        ));
+    }
+    v
+}
+
 fn draw_overlay(w: &World, state: GameState, size: Size) {
     let session = *w.resource::<Session>();
     let level_no = w.resource::<Level>().number;
@@ -279,6 +319,17 @@ fn draw_overlay(w: &World, state: GameState, size: Size) {
             ("space latch engine   p / Esc pause".into(), Color::GREY),
             (String::new(), Color::WHITE),
             ("Enter: launch    q: quit".into(), Color::YELLOW),
+            (
+                {
+                    let best = w.resource::<HighScores>().best();
+                    if best > 0 {
+                        format!("best {best}")
+                    } else {
+                        String::new()
+                    }
+                },
+                Color::GREY,
+            ),
         ],
         GameState::Paused => vec![
             ("PAUSED".into(), Color::YELLOW),
@@ -320,17 +371,56 @@ fn draw_overlay(w: &World, state: GameState, size: Size) {
                 },
                 MINER,
             ),
-            (format!("landing bonus {}", session.bonus), Color::WHITE),
-            (format!("score {}", session.score), Color::WHITE),
             (String::new(), Color::WHITE),
-            ("Enter: next cave".into(), Color::YELLOW),
-        ],
-        GameState::GameOver => vec![
-            ("GAME OVER".into(), Color::RED),
-            (format!("final score {}", session.score), Color::WHITE),
+            (tally_line("landing", session.tally.landing), Color::WHITE),
+            (tally_line("fuel left", session.tally.fuel), Color::WHITE),
+            (
+                tally_line(
+                    &format!(
+                        "time {} (par {})",
+                        clock(session.tally.seconds),
+                        clock(session.tally.par)
+                    ),
+                    session.tally.time,
+                ),
+                Color::WHITE,
+            ),
+            (
+                tally_line("nobody lost", session.tally.perfect),
+                Color::WHITE,
+            ),
+            (tally_line("score", session.score), Color::rgb(255, 180, 60)),
             (String::new(), Color::WHITE),
-            ("Enter: title".into(), Color::YELLOW),
+            (format!("Enter: on to cave {}", level_no + 1), Color::YELLOW),
         ],
+        GameState::GameOver => {
+            let scores = w.resource::<HighScores>();
+            let mut v = vec![
+                ("GAME OVER".into(), Color::RED),
+                (
+                    format!("final score {}   reached cave {level_no}", session.score),
+                    Color::WHITE,
+                ),
+            ];
+            if let Some(rank) = scores.last {
+                v.push((
+                    if rank == 0 {
+                        "a new high score!".into()
+                    } else {
+                        format!("#{} in the high scores", rank + 1)
+                    },
+                    Color::GREEN,
+                ));
+            }
+            v.push((String::new(), Color::WHITE));
+            v.extend(score_table(&scores));
+            if let Some(e) = &scores.error {
+                v.push((format!("(scores not saved: {e})"), Color::RED));
+            }
+            v.push((String::new(), Color::WHITE));
+            v.push(("Enter: title".into(), Color::YELLOW));
+            v
+        }
     };
     let width = lines
         .iter()

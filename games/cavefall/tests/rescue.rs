@@ -72,7 +72,9 @@ fn delivering_the_last_miner_clears_the_cave() {
     assert_eq!(g.state(), GameState::LevelComplete);
     let r = rescue(&g);
     assert_eq!((r.rescued, r.lost, r.outstanding()), (1, 0, 0));
-    assert_eq!(g.session().score, RESCUE_POINTS + 1_000 + 400);
+    let t = g.session().tally;
+    assert_eq!((t.landing, t.fuel, t.perfect), (1_000, 400, 250));
+    assert_eq!(g.session().score, RESCUE_POINTS + t.total());
     assert!(g.app.screen().unwrap().contains("miners rescued 1/1"));
 }
 

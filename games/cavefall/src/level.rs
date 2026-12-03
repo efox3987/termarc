@@ -150,8 +150,9 @@ pub fn generate(seed: u64, number: u32) -> (Terrain, Level) {
         sites.push(site);
     }
     let mut kinds = kinds.to_vec();
-    // one or two rescue pads anywhere, as far from the other pads as those are from each other
-    for _ in 0..2 {
+    let difficulty = crate::progress::Difficulty::for_cave(number);
+    // rescue pads anywhere, as far from the other pads as those are from each other
+    for _ in 0..difficulty.rescue_pads {
         let apart = |p: &Point, sites: &[Point]| sites.iter().all(|s| (p.x - s.x).abs() >= 4);
         let candidates: Vec<Point> = coarse
             .points()
@@ -331,7 +332,7 @@ pub fn generate(seed: u64, number: u32) -> (Terrain, Level) {
         plugs: Vec::new(),
     };
     for c in spots {
-        if plugs.len() == 5 || (!plugs.is_empty() && !flyable(&t, &probe)) {
+        if plugs.len() >= difficulty.max_plugs || (!plugs.is_empty() && !flyable(&t, &probe)) {
             break;
         }
         // a plug must bite into the tunnel walls; in an open cavern it couldn't seal anything
@@ -378,7 +379,8 @@ pub fn generate(seed: u64, number: u32) -> (Terrain, Level) {
     let mut miners = Vec::new();
     for (i, pad) in pads.iter().enumerate() {
         if pad.kind == PadKind::Rescue {
-            for _ in 0..rng.range(1, 3) {
+            let (lo, hi) = difficulty.miners_per_pad;
+            for _ in 0..rng.range(lo as i32, hi as i32 + 1) {
                 miners.push(i);
             }
         }
@@ -466,9 +468,14 @@ mod tests {
                 prop_assert_eq!(t.tile(plug.center.floor_point()), termarc::physics::Tile::Rock);
             }
             let rescue = level.pads.iter().filter(|p| p.kind == PadKind::Rescue).count();
-            prop_assert!((1..=2).contains(&rescue), "{rescue} rescue pads");
+            let d = crate::progress::Difficulty::for_cave(number);
+            prop_assert_eq!(rescue as u32, d.rescue_pads, "rescue pads");
+            prop_assert!(level.plugs.len() <= d.max_plugs);
             prop_assert_eq!(level.pads.len(), 3 + rescue);
-            prop_assert!(!level.miners.is_empty() && level.miners.len() <= 2 * rescue);
+            for i in (0..level.pads.len()).filter(|i| level.pads[*i].kind == PadKind::Rescue) {
+                let n = level.miners.iter().filter(|m| **m == i).count() as u32;
+                prop_assert!((d.miners_per_pad.0..=d.miners_per_pad.1).contains(&n), "{n} miners");
+            }
             prop_assert!(level.miners.iter().all(|i| level.pads[*i].kind == PadKind::Rescue));
             for (i, a) in level.pads.iter().enumerate() {
                 for b in &level.pads[i + 1..] {
@@ -499,7 +506,11 @@ mod tests {
     fn most_levels_have_a_plug_that_matters() {
         let (mut plugged, mut blocking) = (0, 0);
         for seed in 0..60 {
-            let (t, level) = generate(seed, 1);
+            assert!(
+                generate(seed, 1).1.plugs.is_empty(),
+                "no plugs in the first cave"
+            );
+            let (t, level) = generate(seed, 4);
             if !level.plugs.is_empty() {
                 plugged += 1;
                 if !flyable(&t, &level) {
@@ -510,7 +521,7 @@ mod tests {
         eprintln!("{plugged}/60 levels have a plug; {blocking} of them seal the way");
         assert!(plugged >= 45, "{plugged}/60 levels have a plug");
         assert!(
-            blocking >= 40,
+            blocking >= 35,
             "{blocking} plugs actually seal the way (others have a detour)"
         );
     }

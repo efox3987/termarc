@@ -119,11 +119,16 @@ pub struct Controls {
 pub fn fly(world: &mut World) {
     let c = *world.resource::<Controls>();
     let dt = world.resource::<Time>().fixed_delta.as_secs_f32();
+    let burn = world
+        .get_resource::<crate::level::Level>()
+        .map_or(1.0, |l| {
+            crate::progress::Difficulty::for_cave(l.number).burn
+        });
     for (body, ship) in world.query::<(&mut RigidBody, &mut Ship)>().iter() {
         ship.thrusting = (c.thrust || c.latched) && ship.fuel > 0.0;
         let load = crate::rescue::load_factor(ship.passengers);
         if ship.thrusting {
-            ship.fuel = (ship.fuel - tuning::BURN * dt).max(0.0);
+            ship.fuel = (ship.fuel - tuning::BURN * burn * dt).max(0.0);
             let nose = body.dir_to_world(Vec2::new(0.0, -1.0));
             body.apply_force(nose * (tuning::THRUST * load));
         }

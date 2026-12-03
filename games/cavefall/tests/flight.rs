@@ -34,8 +34,20 @@ fn soft_landing_on_the_target_completes_the_cave() {
     g.seconds(2.0);
     assert_eq!(g.state(), GameState::LevelComplete);
     let s = g.session();
-    assert_eq!(s.bonus, 1_500, "1000 + 10 per unit of fuel left");
-    assert_eq!(s.score, 1_500);
+    let t = s.tally;
+    assert_eq!(
+        (t.landing, t.fuel),
+        (1_000, 500),
+        "1000 + 10 per unit of fuel left"
+    );
+    assert!(t.seconds < 2.5, "the clock ran while flying: {}", t.seconds);
+    assert_eq!(
+        t.time,
+        (t.par - t.seconds) as u64 * 10,
+        "10 a second under par"
+    );
+    assert_eq!(t.perfect, 0, "no miners in this cave, no perfect bonus");
+    assert_eq!(s.score, t.total());
     g.key(KeyCode::Enter);
     assert_eq!(g.state(), GameState::Playing);
     assert_eq!(

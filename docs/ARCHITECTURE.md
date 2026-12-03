@@ -141,6 +141,13 @@ they detonate on rock or after a 2 s fuse, carving a crater with the engine's `b
 of cracked rock (drawn red-brown; generation adds plugs until the base is really cut off, and the
 level proptest checks every pad is reachable once they're blasted). Blasts kill miners within
 10 dots and destroy a ship within 8; falling rubble crushes miners and ships below.
+Progression (`progress` module): `Difficulty::for_cave(n)` drives generation and flight. Cave 1
+has one rescue pad and no plugs; deeper caves get a second rescue pad, more miners per pad, more
+plugs and a faster fuel burn (capped at 1.8×). Clearing a cave adds a tally (landing, fuel left,
+seconds under par, a bonus for losing nobody); every 10,000 points earns a ship (up to 6). Runs
+end in a top-5 high-score table saved to `$XDG_DATA_HOME/cavefall/scores` (or `--scores FILE`),
+written via a temp file and rename; replays never load or save it, and a failed save is shown
+on the game-over screen rather than crashing the game.
 All gameplay runs in `FixedUpdate`, so sessions replay exactly (`--record` / `--replay`).
 The camera scrolls in whole-cell steps outside a dead zone; a random-pilot session averages
 ~0.3 KB per frame of terminal output.

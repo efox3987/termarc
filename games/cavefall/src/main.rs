@@ -1,5 +1,7 @@
 //! Cavefall on the terminal.
-//! Usage: `cavefall [--seed N] [--record FILE | --replay FILE [--speed X]]`.
+//! Usage: `cavefall [--seed N] [--scores FILE] [--record FILE | --replay FILE [--speed X]]`.
+//! High scores live in `$XDG_DATA_HOME/cavefall/scores` (or `~/.local/share/...`) unless
+//! `--scores` says otherwise; replays never touch them.
 
 use termarc::prelude::*;
 
@@ -9,6 +11,7 @@ fn main() -> termarc::Result<()> {
         .map_or(1, |d| d.as_secs());
     let mut seed_given = false;
     let (mut record, mut replay, mut speed) = (None::<String>, None::<String>, 1.0f32);
+    let mut scores = cavefall::progress::HighScores::default_path();
     let mut args = std::env::args().skip(1);
     let need = |v: Option<String>, what: &str| {
         v.ok_or_else(|| termarc::Error::config(format!("{what} needs a value")))
@@ -21,6 +24,7 @@ fn main() -> termarc::Result<()> {
                     .map_err(|_| termarc::Error::config("--seed needs a number"))?;
                 seed_given = true;
             }
+            "--scores" => scores = Some(need(args.next(), "--scores")?.into()),
             "--record" => record = Some(need(args.next(), "--record")?),
             "--replay" => replay = Some(need(args.next(), "--replay")?),
             "--speed" => {
@@ -29,7 +33,9 @@ fn main() -> termarc::Result<()> {
                     .map_err(|_| termarc::Error::config("--speed needs a number"))?;
             }
             "-h" | "--help" => {
-                println!("cavefall [--seed N] [--record FILE | --replay FILE [--speed X]]");
+                println!(
+                    "cavefall [--seed N] [--scores FILE] [--record FILE | --replay FILE [--speed X]]"
+                );
                 return Ok(());
             }
             other => return Err(termarc::Error::config(format!("unknown argument {other}"))),
@@ -55,6 +61,12 @@ fn main() -> termarc::Result<()> {
         base = base.record_to(path);
     }
     let mut app = cavefall::configure(base, seed);
+    if replay.is_none()
+        && let Some(path) = scores
+    {
+        app.world_mut()
+            .insert_resource(cavefall::progress::HighScores::load(path));
+    }
     app.set_recording_meta("game", "cavefall");
     app.set_recording_meta("seed", seed.to_string());
     app.run()

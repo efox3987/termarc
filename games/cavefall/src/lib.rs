@@ -7,6 +7,7 @@
 pub mod camera;
 pub mod charges;
 pub mod level;
+pub mod progress;
 pub mod rescue;
 pub mod ship;
 pub mod ui;
@@ -99,8 +100,10 @@ pub struct Session {
     pub timer: f32,
     /// Why and how fast the last crash happened.
     pub last_crash: Option<(CrashCause, f32)>,
-    /// Bonus awarded for the last completed level.
-    pub bonus: u64,
+    /// Bonuses for the last cleared cave.
+    pub tally: progress::Tally,
+    /// Seconds spent flying in this cave (for the time bonus).
+    pub cave_time: f32,
 }
 
 impl Default for Session {
@@ -111,7 +114,8 @@ impl Default for Session {
             checkpoint: 0,
             timer: 0.0,
             last_crash: None,
-            bonus: 0,
+            tally: progress::Tally::default(),
+            cave_time: 0.0,
         }
     }
 }
@@ -160,6 +164,7 @@ pub fn configure(app: App, seed: u64) -> App {
         .with_resource(Referee::default())
         .with_resource(Rescue::default())
         .with_resource(Toast::default())
+        .with_resource(progress::HighScores::default())
         .with_resource(charges::ChargeReader::default())
         .with_state(GameState::Title)
         .with_system(Stage::Startup, |w: &mut World| {
@@ -211,6 +216,10 @@ pub fn configure(app: App, seed: u64) -> App {
         rescue::walk
             .run_if(in_state(GameState::Playing))
             .after(referee),
+    );
+    app.add_system(
+        Stage::FixedUpdate,
+        progress::tick_cave_time.run_if(in_state(GameState::Playing)),
     );
     let running = |w: &World| *w.resource::<State<GameState>>().get() != GameState::Paused;
     app.add_system(
@@ -279,7 +288,11 @@ pub fn enter_level(w: &mut World, terrain: Terrain, level: Level) {
     w.insert_resource(terrain);
     let start = level.pad_index(PadKind::Start);
     w.insert_resource(level);
-    w.resource_mut::<Session>().checkpoint = start;
+    {
+        let mut s = w.resource_mut::<Session>();
+        s.checkpoint = start;
+        s.cave_time = 0.0;
+    }
     spawn_ship(w);
     rescue::spawn_miners(w);
     *w.resource_mut::<Toast>() = Toast::default();
@@ -339,6 +352,8 @@ fn paused_input(w: &mut World) {
     if acts.just_triggered(Act::Pause) || acts.just_triggered(Act::Confirm) {
         w.resource_mut::<NextState<GameState>>().pop();
     } else if acts.just_triggered(Act::Quit) {
+        drop(acts);
+        progress::record_run(w);
         w.resource_mut::<NextState<GameState>>()
             .reset(GameState::Title);
     }
@@ -420,21 +435,21 @@ fn referee(w: &mut World) {
             if kind == PadKind::Target {
                 // drop off passengers; the cave is done once nobody is left waiting or aboard
                 let delivered = std::mem::take(&mut ship.passengers);
-                let outstanding = {
+                let r = {
                     let mut r = w.resource_mut::<Rescue>();
                     r.rescued += delivered;
-                    r.outstanding()
+                    *r
                 };
-                let mut s = w.resource_mut::<Session>();
-                s.score += u64::from(delivered) * rescue::RESCUE_POINTS;
+                let outstanding = r.outstanding();
+                progress::add_score(w, u64::from(delivered) * rescue::RESCUE_POINTS);
                 if outstanding == 0 {
-                    s.bonus = 1_000 + (fuel_left as u64) * 10;
-                    s.score += s.bonus;
-                    drop(s);
+                    let seconds = w.resource::<Session>().cave_time;
+                    let tally = progress::Tally::new(seconds, fuel_left, r.total, r.lost);
+                    w.resource_mut::<Session>().tally = tally;
+                    progress::add_score(w, tally.total());
                     w.resource_mut::<NextState<GameState>>()
                         .set(GameState::LevelComplete);
                 } else {
-                    drop(s);
                     let msg = if delivered > 0 {
                         format!(
                             "{delivered} rescued (+{}), {outstanding} still waiting",
@@ -506,6 +521,7 @@ fn respawn_timer(w: &mut World) {
     let lives = s.lives;
     drop(s);
     if lives == 0 {
+        progress::record_run(w);
         w.resource_mut::<NextState<GameState>>()
             .set(GameState::GameOver);
     } else {
