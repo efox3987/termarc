@@ -91,6 +91,19 @@ dirty area; only sleepers near it wake.
 Bodies keep their previous pose so drawing uses `interpolated(Time::alpha)`. Units in Cavefall:
 Braille dots and seconds.
 
+## Particles (`termarc-particles`)
+
+`Particles` is a resource holding a fixed-capacity pool (overflow is dropped and counted) with
+its own seeded RNG, so effects never disturb gameplay randomness. Particles are spawned in
+bursts from a `ParticleSpec` (speed range, cone, life, drag, gravity, inherited velocity,
+jitter, `OnHit::{Pass, Die, Bounce}`) or continuously by `Emitter` components whose fractional
+emission carries over, so the rate is exact however time is sliced. `ParticlePlugin` emits and
+simulates in `FixedUpdate` (label `PARTICLES`), so effects are deterministic and replayable.
+Collision is generic: `.with_solid(|t: &Terrain, p| t.is_solid(p))` reads any resource, so the
+crate doesn't depend on physics. Colors come from `ColorRamp`s quantized to a few steps, which
+keeps terminal redraws cheap: the cross-crate blast test (500+ debris particles, rubble,
+destructible terrain) peaks at ~6 KB per frame and averages ~1.4 KB.
+
 ## State machine
 
 `State<S>` is a stack. `NextState` queues `set`, `push`, `pop`, `pop_to_bottom`, `reset`; transitions run

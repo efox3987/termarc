@@ -12,7 +12,7 @@ echo "== doctest";cargo test --workspace --doc
 echo "== docs";   RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps -q
 
 echo "== crossterm isolation"
-for c in termarc-core termarc-ecs termarc-input termarc-render termarc-grid termarc-engine termarc-physics; do
+for c in termarc-core termarc-ecs termarc-input termarc-render termarc-grid termarc-engine termarc-physics termarc-particles; do
   tree=$(cargo tree -p "$c" -e normal) || { echo "ERROR: cargo tree failed for $c"; exit 1; }
   if grep -q crossterm <<<"$tree"; then
     echo "ERROR: $c depends on crossterm"; exit 1

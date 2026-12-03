@@ -11,7 +11,7 @@ cargo run -p termarc --example bouncing        # realtime fixed-timestep demo
 cargo run -p termarc-term --example term_smoke # terminal backend smoke test
 cargo run -p termarc --example canvas          # Braille particles + half-block sky
 cargo run -p termarc --example input_probe     # how this terminal reports held keys
-cargo run -p termarc --example flight          # fly, land and blast rock in a destructible cave
+cargo run -p termarc --example flight          # fly, land and blast rock in a destructible cave, with exhaust, debris and sparks
 ./scripts/ci.sh                                # the full quality gate
 ```
 
@@ -24,6 +24,7 @@ cargo run -p termarc --example flight          # fly, land and blast rock in a d
 | `termarc-term` | Terminal backend: diffed double buffer, color downsampling, input translation, panic-safe restore |
 | `termarc-engine` | App builder, plugins, staged scheduler, fixed/reactive main loop, time, actions, state stack |
 | `termarc-physics` | 2D rigid bodies and circle colliders, destructible tile terrain (blasts, falling rubble that settles back), speculative contacts, friction, sleeping, collision events |
+| `termarc-particles` | Pooled particles, bursts and emitters, quantized color ramps, terrain collision, Braille/half-block drawing |
 | `termarc-grid` | Grid, symmetric shadowcasting FOV, A*, Dijkstra maps, Bresenham, map generators, energy scheduler |
 | `termarc` | Facade crate + `prelude` |
 | `games/delve` | The sample roguelike |

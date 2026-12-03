@@ -859,6 +859,7 @@ dependencies = [
  "termarc-engine",
  "termarc-grid",
  "termarc-input",
+ "termarc-particles",
  "termarc-physics",
  "termarc-render",
  "termarc-term",
@@ -909,6 +910,18 @@ name = "termarc-input"
 version = "0.1.0"
 dependencies = [
  "termarc-core",
+]
+
+[[package]]
+name = "termarc-particles"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "termarc-core",
+ "termarc-ecs",
+ "termarc-engine",
+ "termarc-render",
 ]
 
 [[package]]

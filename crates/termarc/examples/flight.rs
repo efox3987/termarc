@@ -1,4 +1,4 @@
-//! Flight sandbox (Cavefall phases 0–4): a rigid-body ship drawn in Braille, flown with held
+//! Flight sandbox (Cavefall phases 0–5): a rigid-body ship drawn in Braille, flown with held
 //! keys through a destructible cave, landing on the pad. Thrust: w / Up. Rotate: a d /
 //! Left Right. f fires a mining charge along the nose (it blasts the first rock it hits). Space toggles thrust on terminals without
 //! key-release reporting. Esc quits.
@@ -17,6 +17,13 @@ enum Ship {
 }
 
 struct Player;
+
+/// Particle effects and the event reader that feeds them.
+struct Fx {
+    debris: ParticleSpec,
+    sparks: ParticleSpec,
+    impacts: EventReader<CollisionEvent>,
+}
 #[derive(Default)]
 struct Controls {
     thrust_latched: bool,
@@ -50,13 +57,40 @@ fn main() -> termarc::Result<()> {
         .with_plugin(DefaultPlugins)
         .with_plugin(PhysicsPlugin::default())
         .with_plugin(DestructionPlugin::default())
+        .with_plugin(ParticlePlugin::new(4_000).with_solid(|t: &Terrain, p| t.is_solid(p)))
         .with_actions(actions)
         .with_resource(Controls::default())
         .with_system(Stage::Startup, |w: &mut World| {
             let size = w.resource::<Viewport>().size;
             let (dw, dh) = (i32::from(size.w) * 2, i32::from(size.h) * 4);
             w.insert_resource(cave(dw, dh));
+            let (fire, dust, sparks) = {
+                let mut p = w.resource_mut::<Particles>();
+                (p.add_ramp(ColorRamp::fire()), p.add_ramp(ColorRamp::dust()), p.add_ramp(ColorRamp::sparks()))
+            };
+            let exhaust = ParticleSpec::new(fire)
+                .speed(30.0..55.0)
+                .life(0.25..0.6)
+                .inherit(1.0)
+                .drag(1.0)
+                .jitter(0.8)
+                .on_hit(OnHit::Bounce(0.3));
+            w.insert_resource(Fx {
+                debris: ParticleSpec::new(dust)
+                    .speed(15.0..60.0)
+                    .life(0.8..1.8)
+                    .gravity(1.0)
+                    .drag(0.5)
+                    .on_hit(OnHit::Bounce(0.35)),
+                sparks: ParticleSpec::new(sparks)
+                    .speed(20.0..70.0)
+                    .life(0.2..0.5)
+                    .gravity(0.5)
+                    .on_hit(OnHit::Bounce(0.5)),
+                impacts: EventReader::default(),
+            });
             w.spawn((
+                Emitter::new(exhaust, 150.0),
                 Player,
                 RigidBody::dynamic(1.0, inertia::disc(1.0, 5.0))
                     .at(spawn_point(dw, dh))
@@ -74,11 +108,19 @@ fn main() -> termarc::Result<()> {
             if w.resource::<Input>().just_pressed(KeyCode::Esc) {
                 w.send_event(AppExit);
             }
-            let mut reader = EventReader::<CollisionEvent>::default();
-            let hardest = reader
-                .read(&w.resource::<Events<CollisionEvent>>())
-                .map(|e| e.speed)
-                .fold(0.0f32, f32::max);
+            let hits: Vec<CollisionEvent> = {
+                let mut fx = w.resource_mut::<Fx>();
+                fx.impacts.read(&w.resource::<Events<CollisionEvent>>()).copied().collect()
+            };
+            let hardest = hits.iter().map(|e| e.speed).fold(0.0f32, f32::max);
+            {
+                let fx = w.resource::<Fx>();
+                let mut p = w.resource_mut::<Particles>();
+                for hit in hits.iter().filter(|h| h.speed > 8.0) {
+                    let spec = fx.sparks.clone().cone(hit.normal.angle(), 1.2);
+                    p.burst(&spec, (hit.speed / 3.0) as usize, hit.point, Vec2::ZERO);
+                }
+            }
             let acts = w.resource::<ActionState<Ship>>();
             let mut c = w.resource_mut::<Controls>();
             if hardest > 0.0 {
@@ -99,7 +141,12 @@ fn main() -> termarc::Result<()> {
                     .map(|i| start + dir * (i as f32 * 0.5))
                     .find(|p| w.resource::<Terrain>().is_solid_at(*p));
                 if let Some(at) = hit {
-                    blast(w, at, 5.0, 40.0);
+                    let carved = blast(w, at, 5.0, 40.0).carved;
+                    let spec = w.resource::<Fx>().debris.clone();
+                    let mut p = w.resource_mut::<Particles>();
+                    for tile in carved {
+                        p.burst(&spec, 4, Vec2::from(tile) + Vec2::new(0.5, 0.5), Vec2::ZERO);
+                    }
                 }
             }
         })
@@ -131,6 +178,22 @@ fn main() -> termarc::Result<()> {
             })
             .before(PHYSICS),
         )
+        .with_system(
+            Stage::FixedUpdate,
+            // exhaust leaves the tail, opposite the nose, while thrusting
+            (|w: &mut World| {
+                let thrusting = w.resource::<Controls>().thrusting;
+                for (b, e) in w.query::<(&RigidBody, &mut Emitter)>().with::<Player>().iter() {
+                    e.active = thrusting;
+                    e.pos = b.to_world(Vec2::new(0.0, 4.0));
+                    e.vel = b.vel;
+                    e.spec.angle = b.dir_to_world(Vec2::new(0.0, 1.0)).angle();
+                    e.spec.spread = 0.25;
+                }
+            })
+            .after(PHYSICS)
+            .before(PARTICLES),
+        )
         .with_system(Stage::Render, |w: &mut World| {
             let size = w.resource::<Viewport>().size;
             let alpha = w.resource::<Time>().alpha;
@@ -151,6 +214,7 @@ fn main() -> termarc::Result<()> {
                     }
                 }
             }
+            w.resource::<Particles>().draw_braille(&mut c, alpha, Vec2::ZERO);
             for (b, r) in w.query::<(&RigidBody, &Rubble)>().iter() {
                 let (pos, angle) = b.interpolated(alpha);
                 for t in r.world_tiles(pos, angle) {
@@ -168,10 +232,6 @@ fn main() -> termarc::Result<()> {
             let pts: Vec<Point> = HULL.iter().map(|v| (pos + v.rotate(angle)).round_point()).collect();
             for i in 0..pts.len() {
                 c.line(pts[i], pts[(i + 1) % pts.len()], Color::rgb(220, 230, 255));
-            }
-            if thrusting {
-                let flame = pos + Vec2::new(0.0, 6.0).rotate(angle);
-                c.line((pos + Vec2::new(0.0, 3.0).rotate(angle)).round_point(), flame.round_point(), Color::ORANGE);
             }
             let mut frame = w.resource_mut::<Frame>();
             c.draw(&mut frame.layer(0), Point::ZERO);

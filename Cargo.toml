@@ -17,6 +17,7 @@ termarc-term = { path = "crates/termarc-term" }
 termarc-grid = { path = "crates/termarc-grid" }
 termarc-engine = { path = "crates/termarc-engine" }
 termarc-physics = { path = "crates/termarc-physics" }
+termarc-particles = { path = "crates/termarc-particles" }
 insta = "1"
 proptest = "1"
 

@@ -31,7 +31,8 @@
 //!
 //! Crates: [`core`] (geometry, color, RNG), [`ecs`], [`input`], [`render`] (frames, layers,
 //! backend traits, headless backend, UI helpers), [`engine`] (app, scheduler, loop, states),
-//! [`grid`] (FOV, pathfinding, map generation, turn scheduling), [`physics`] (rigid bodies)
+//! [`grid`] (FOV, pathfinding, map generation, turn scheduling), [`physics`] (rigid bodies,
+//! collisions, destructible terrain), [`particles`] (particle effects)
 //! and `term` (terminal backend).
 
 pub use termarc_core as core;
@@ -39,6 +40,7 @@ pub use termarc_ecs as ecs;
 pub use termarc_engine as engine;
 pub use termarc_grid as grid;
 pub use termarc_input as input;
+pub use termarc_particles as particles;
 pub use termarc_physics as physics;
 pub use termarc_render as render;
 #[cfg(feature = "term")]
@@ -62,6 +64,9 @@ pub mod prelude {
     pub use termarc_grid::{DijkstraMap, EnergyScheduler, Grid, astar, fov, line, mapgen};
     pub use termarc_input::{
         InputEvent, KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseKind,
+    };
+    pub use termarc_particles::{
+        ColorRamp, Emitter, OnHit, PARTICLES, ParticlePlugin, ParticleSpec, Particles,
     };
     pub use termarc_physics::{
         BodyKind, Circle, Collider, CollisionEvent, Contacts, DestructionPlugin, PHYSICS,
