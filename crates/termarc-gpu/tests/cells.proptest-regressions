@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 6e91064a45fe2e930b28cd85f0b97d2fae8052e46520e8965e5080ffca897f17 # shrinks to w = 2, h = 3, cw = 3, ch = 5, pad = (0, 0), specs = [CellSpec { ch: ' ', fg: None, bg: None, attrs: 230 }]

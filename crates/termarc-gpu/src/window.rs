@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use termarc_core::{Error, Result, Size};
 use termarc_input::InputEvent;
 use termarc_render::{
-    Backend, Capabilities, ColorDepth, EventLoopDriver, Frame, FrameDue, InputBackend,
+    Backend, Capabilities, CellBuffer, ColorDepth, EventLoopDriver, Frame, FrameDue, InputBackend,
     RenderBackend, Steppable,
 };
 use winit::application::ApplicationHandler;
@@ -28,7 +28,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
 use winit::window::{Window, WindowId};
 
-use crate::device::{Gpu, srgb_to_linear_color};
+use crate::cells::{CellPass, Layout};
+use crate::device::Gpu;
 
 /// How the window starts out.
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +61,8 @@ struct Surfaced {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     gpu: Gpu,
+    cells: CellPass,
+    buffer: CellBuffer,
 }
 
 /// Everything shared between the backend (owned by the engine) and the driver (owning the
@@ -76,12 +79,16 @@ struct WinState {
 type Shared = Rc<RefCell<WinState>>;
 
 impl WinState {
+    /// Cell size in whole physical pixels (whole pixels keep every cell edge crisp).
     fn cell_px(&self) -> (f32, f32) {
         let scale = self
             .surfaced
             .as_ref()
             .map_or(1.0, |s| s.window.scale_factor() as f32);
-        (self.opts.cell.0 * scale, self.opts.cell.1 * scale)
+        (
+            (self.opts.cell.0 * scale).round().max(1.0),
+            (self.opts.cell.1 * scale).round().max(1.0),
+        )
     }
 
     fn cells_for(&self, px: PhysicalSize<u32>) -> Size {
@@ -154,11 +161,14 @@ impl WinState {
         config.desired_maximum_frame_latency = 1;
         surface.configure(&gpu.device, &config);
         log::info!("termarc-gpu: {} → {:?}", gpu.describe(), config.format);
+        let cells = CellPass::new(&gpu, config.format);
         self.surfaced = Some(Surfaced {
             window,
             surface,
             config,
             gpu,
+            cells,
+            buffer: CellBuffer::new(self.cells),
         });
         self.resize(px);
         Ok(())
@@ -281,19 +291,22 @@ impl RenderBackend for GpuBackend {
         Ok(self.state.borrow().cells)
     }
 
-    fn present(&mut self, _frame: &Frame) -> Result<()> {
-        let state = self.state.borrow();
-        let Some(s) = &state.surfaced else {
+    fn present(&mut self, frame: &Frame) -> Result<()> {
+        let mut state = self.state.borrow_mut();
+        let (cw, ch) = state.cell_px();
+        let Some(s) = &mut state.surfaced else {
             return Ok(());
         };
         if s.config.width == 0 || s.config.height == 0 {
-            return Ok(());
+            return Ok(()); // minimised
         }
+        s.buffer.render(frame);
         let texture = match s.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 s.surface.configure(&s.gpu.device, &s.config);
+                s.cells.invalidate();
                 return Ok(());
             }
             _ => return Ok(()),
@@ -301,34 +314,22 @@ impl RenderBackend for GpuBackend {
         let view = texture
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut enc = s
-            .gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("frame"),
-            });
-        {
-            let _pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("frame"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(srgb_to_linear_color([12, 12, 16, 255])),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-        }
-        s.gpu.queue.submit([enc.finish()]);
+        let layout = Layout::centred(
+            s.buffer.size(),
+            (cw as u32, ch as u32),
+            (s.config.width, s.config.height),
+        );
+        s.cells.render_to(&s.gpu, &s.buffer, layout, &view);
         s.window.pre_present_notify();
         s.gpu.queue.present(texture);
         Ok(())
     }
 
-    fn invalidate(&mut self) {}
+    fn invalidate(&mut self) {
+        if let Some(s) = &mut self.state.borrow_mut().surfaced {
+            s.cells.invalidate();
+        }
+    }
 }
 
 impl InputBackend for GpuBackend {
