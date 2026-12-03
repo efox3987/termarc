@@ -68,6 +68,8 @@ pub struct Ship {
     pub landed_on: Option<usize>,
     /// Rescued miners aboard.
     pub passengers: u32,
+    /// Mining charges left.
+    pub charges: u32,
 }
 
 impl Default for Ship {
@@ -79,6 +81,7 @@ impl Default for Ship {
             tipped: 0.0,
             landed_on: None,
             passengers: 0,
+            charges: crate::charges::MAX_CHARGES,
         }
     }
 }
@@ -154,6 +157,8 @@ pub enum CrashCause {
     TippedOver,
     /// Crushed by falling rubble.
     Rubble,
+    /// Too close to its own mining charge.
+    OwnBlast,
 }
 
 impl CrashCause {
@@ -164,6 +169,7 @@ impl CrashCause {
             CrashCause::HullImpact => "hull struck rock",
             CrashCause::TippedOver => "tipped over",
             CrashCause::Rubble => "crushed by falling rock",
+            CrashCause::OwnBlast => "caught in its own blast",
         }
     }
 }

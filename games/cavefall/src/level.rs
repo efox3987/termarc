@@ -20,6 +20,8 @@ const CELL: i32 = 8;
 pub const CORRIDOR: f32 = 9.0;
 /// Clearance the ship needs (dots from its centre to rock).
 pub const SHIP_CLEARANCE: i32 = 5;
+/// Smallest radius of a rock plug sealing a tunnel (plugs grow to reach the tunnel walls).
+pub const PLUG_RADIUS: f32 = 12.0;
 /// Half the width of a landing pad.
 pub const PAD_HALF: i32 = 8;
 
@@ -80,6 +82,24 @@ pub struct Level {
     pub pads: Vec<Pad>,
     /// One entry per stranded miner: the index of the pad they wait on.
     pub miners: Vec<usize>,
+    /// Plugs of cracked rock sealing tunnels; blast through them.
+    pub plugs: Vec<Plug>,
+}
+
+/// A blob of cracked rock that seals a tunnel (drawn differently, so it reads as blastable).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Plug {
+    /// Centre (dots).
+    pub center: Vec2,
+    /// Radius (dots).
+    pub radius: f32,
+}
+
+impl Plug {
+    /// Whether tile `p` is part of the plug's area.
+    pub fn contains(&self, p: Point) -> bool {
+        Vec2::new(p.x as f32 + 0.5, p.y as f32 + 0.5).distance(self.center) <= self.radius
+    }
 }
 
 impl Level {
@@ -164,6 +184,9 @@ pub fn generate(seed: u64, number: u32) -> (Terrain, Level) {
     // tunnels link every pad, left to right
     let mut ordered = sites.clone();
     ordered.sort_by_key(|p| (p.x, p.y));
+    let target_site = sites[2];
+    let mut segments: Vec<Vec<Point>> = Vec::new();
+    let mut into_target = 0;
     let mut route: Vec<Point> = vec![ordered[0]];
     for pair in ordered.windows(2) {
         let from = pair[0] + Point::new(0, -1);
@@ -184,6 +207,10 @@ pub fn generate(seed: u64, number: u32) -> (Terrain, Level) {
         )
         .unwrap_or_default();
         route.push(from);
+        if pair[1] == target_site {
+            into_target = segments.len();
+        }
+        segments.push(std::iter::once(from).chain(path.iter().copied()).collect());
         route.extend(path);
     }
 
@@ -268,8 +295,86 @@ pub fn generate(seed: u64, number: u32) -> (Terrain, Level) {
     ] {
         t.fill_tile(r, termarc::physics::Tile::Bedrock);
     }
+    // plugs of cracked rock across the tunnels: first the one into the base, else the one
+    // before it, else any (middle first, then outwards); more plugs (up to 5) until the base
+    // is actually cut off, since caves often offer a detour round a single plug
+    let mut plugs: Vec<Plug> = Vec::new();
+    let pad_air: Vec<Vec2> = pads
+        .iter()
+        .map(|p| Vec2::from(p.approach()) - Vec2::new(0.0, 3.0))
+        .collect();
+    let mut tunnels = vec![into_target];
+    tunnels.extend(into_target.checked_sub(1));
+    tunnels.extend(
+        (0..segments.len())
+            .rev()
+            .filter(|j| *j != into_target && Some(*j) != into_target.checked_sub(1)),
+    );
+    let spots: Vec<Vec2> = tunnels
+        .into_iter()
+        .flat_map(|j| {
+            let seg = &segments[j];
+            let mid = seg.len() as isize / 2;
+            (0..seg.len()).filter_map(move |k| {
+                let off = k.div_ceil(2) as isize * if k % 2 == 0 { 1 } else { -1 };
+                let i = mid + off;
+                (i >= 0 && (i as usize) < seg.len()).then(|| seg[i as usize])
+            })
+        })
+        .map(centre)
+        .collect();
+    let probe = Level {
+        number,
+        seed,
+        pads: pads.clone(),
+        miners: Vec::new(),
+        plugs: Vec::new(),
+    };
+    for c in spots {
+        if plugs.len() == 5 || (!plugs.is_empty() && !flyable(&t, &probe)) {
+            break;
+        }
+        // a plug must bite into the tunnel walls; in an open cavern it couldn't seal anything
+        let Some(wall_dist) = (1..=22).find(|r| {
+            let r = *r as f32;
+            (0..32).any(|k| {
+                let a = k as f32 * std::f32::consts::TAU / 32.0;
+                t.is_solid_at(c + Vec2::from_angle(a) * r)
+            })
+        }) else {
+            continue;
+        };
+        let radius = (wall_dist as f32 + 3.0).max(PLUG_RADIUS);
+        let clear_of_pads = pad_air.iter().all(|p| p.distance(c) > radius + 18.0);
+        let clear_of_plugs = plugs
+            .iter()
+            .all(|q| q.center.distance(c) > q.radius + radius);
+        if !clear_of_pads || !clear_of_plugs {
+            continue;
+        }
+        let plug = Plug { center: c, radius };
+        let r = radius.ceil() as i32;
+        let area = Rect::new(c.x as i32 - r, c.y as i32 - r, 2 * r + 1, 2 * r + 1);
+        let mut trial = t.clone();
+        for p in area.points().filter(|p| plug.contains(*p)) {
+            if !trial.is_solid(p) {
+                trial.set(p, true);
+            }
+        }
+        // keep it only if it is attached to rock that is itself anchored
+        let support = trial.supported_mask();
+        if !trial
+            .tile_index(c.floor_point())
+            .is_some_and(|i| support[i])
+        {
+            continue;
+        }
+        t = trial;
+        plugs.push(plug);
+    }
     t.detach_floating();
     t.take_dirty();
+    plugs.retain(|p| t.is_solid_at(p.center));
     let mut miners = Vec::new();
     for (i, pad) in pads.iter().enumerate() {
         if pad.kind == PadKind::Rescue {
@@ -285,6 +390,7 @@ pub fn generate(seed: u64, number: u32) -> (Terrain, Level) {
             seed,
             pads,
             miners,
+            plugs,
         },
     )
 }
@@ -310,6 +416,15 @@ pub fn clearance(t: &Terrain) -> Grid<bool> {
         }
     }
     dist.map(|_, d| *d > SHIP_CLEARANCE)
+}
+
+/// Whether every pad is reachable once the level's plugs are blasted away.
+pub fn flyable_cleared(t: &Terrain, level: &Level) -> bool {
+    let mut t = t.clone();
+    for plug in &level.plugs {
+        t.carve_circle(plug.center, plug.radius + 1.0);
+    }
+    flyable(&t, level)
 }
 
 /// Whether the ship can fly from the start pad to every other pad.
@@ -346,7 +461,10 @@ mod tests {
         #[test]
         fn every_level_is_flyable_and_well_formed(seed in any::<u64>(), number in 1u32..20) {
             let (t, level) = generate(seed, number);
-            prop_assert!(flyable(&t, &level), "seed {seed} level {number} not flyable");
+            prop_assert!(flyable_cleared(&t, &level), "seed {seed} level {number} not flyable");
+            for plug in &level.plugs {
+                prop_assert_eq!(t.tile(plug.center.floor_point()), termarc::physics::Tile::Rock);
+            }
             let rescue = level.pads.iter().filter(|p| p.kind == PadKind::Rescue).count();
             prop_assert!((1..=2).contains(&rescue), "{rescue} rescue pads");
             prop_assert_eq!(level.pads.len(), 3 + rescue);
@@ -378,6 +496,26 @@ mod tests {
     }
 
     #[test]
+    fn most_levels_have_a_plug_that_matters() {
+        let (mut plugged, mut blocking) = (0, 0);
+        for seed in 0..60 {
+            let (t, level) = generate(seed, 1);
+            if !level.plugs.is_empty() {
+                plugged += 1;
+                if !flyable(&t, &level) {
+                    blocking += 1;
+                }
+            }
+        }
+        eprintln!("{plugged}/60 levels have a plug; {blocking} of them seal the way");
+        assert!(plugged >= 45, "{plugged}/60 levels have a plug");
+        assert!(
+            blocking >= 40,
+            "{blocking} plugs actually seal the way (others have a detour)"
+        );
+    }
+
+    #[test]
     fn deterministic_and_varied() {
         assert_eq!(generate(5, 1), generate(5, 1));
         assert_ne!(generate(5, 1).0, generate(5, 2).0, "levels differ");
@@ -386,7 +524,8 @@ mod tests {
 
     #[test]
     fn a_walled_off_pad_is_not_flyable() {
-        let (mut t, level) = generate(9, 1);
+        let (mut t, mut level) = generate(9, 1);
+        level.plugs.clear();
         let target = *level.pad(PadKind::Target);
         t.fill(Rect::new(target.x - 30, target.top - 40, 61, 40), true);
         assert!(!flyable(&t, &level));

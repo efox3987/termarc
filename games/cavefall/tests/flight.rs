@@ -225,7 +225,7 @@ fn hud_and_target_pointer() {
     let screen = g.app.screen().unwrap();
     let top = screen.lines().next().unwrap();
     assert!(
-        top.contains("FUEL") && top.contains("SPEED") && top.contains("♥♥♥"),
+        top.contains("FUEL") && top.contains("SPD") && top.contains("♥♥♥"),
         "{top}"
     );
     // the target pad (x=180) is off the 160-dot-wide view centred on the start pad

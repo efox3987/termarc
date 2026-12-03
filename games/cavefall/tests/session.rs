@@ -50,6 +50,9 @@ impl Pilot {
                 if self.rng.chance(0.002) {
                     press.push(KeyEvent::char(' '));
                 }
+                if self.rng.chance(0.01) {
+                    press.push(KeyEvent::char('f'));
+                }
             }
             GameState::Paused => {
                 if self.rng.chance(0.05) {
@@ -130,6 +133,13 @@ fn check_invariants(app: &App, frame: usize) {
     let waiting = w.query::<&cavefall::rescue::Miner>().iter().count() as u32;
     let aboard: u32 = ships.iter().map(|(_, s)| s.passengers).sum();
     assert!(aboard <= cavefall::rescue::CAPACITY);
+    for (_, s) in &ships {
+        assert!(s.charges <= cavefall::charges::MAX_CHARGES);
+    }
+    assert!(
+        w.query::<&cavefall::charges::Charge>().iter().count() <= 64,
+        "charges leak"
+    );
     assert_eq!(
         waiting + aboard + r.rescued + r.lost,
         r.total,

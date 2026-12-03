@@ -135,6 +135,12 @@ Each cave also has one or two rescue pads with stranded miners (`rescue` module)
 their pad makes them walk over and board (3 seats; each passenger weakens engine and rotation by
 20%), leaving early sends them back, landing at the base delivers them (500 each), and the cave
 is cleared once nobody is left waiting or aboard; a crash loses everyone aboard.
+The ship also carries 6 mining charges (`charges` module, `f` to fire, re-armed on any pad):
+they detonate on rock or after a 2 s fuse, carving a crater with the engine's `blast` and letting
+`DestructionPlugin` drop whatever lost its support. Caves seal the tunnel to the base with plugs
+of cracked rock (drawn red-brown; generation adds plugs until the base is really cut off, and the
+level proptest checks every pad is reachable once they're blasted). Blasts kill miners within
+10 dots and destroy a ship within 8; falling rubble crushes miners and ships below.
 All gameplay runs in `FixedUpdate`, so sessions replay exactly (`--record` / `--replay`).
 The camera scrolls in whole-cell steps outside a dead zone; a random-pilot session averages
 ~0.3 KB per frame of terminal output.

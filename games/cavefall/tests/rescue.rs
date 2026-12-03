@@ -34,7 +34,7 @@ fn miners_walk_over_and_climb_aboard() {
     assert!(miners(&g).is_empty());
     assert!(toast(&g).contains("head for base"), "{}", toast(&g));
     let top = g.app.screen().unwrap().lines().next().unwrap().to_string();
-    assert!(top.contains("MINERS 0/2 ▲2"), "{top}");
+    assert!(top.contains("MINERS 0/2▲2"), "{top}");
 }
 
 #[test]

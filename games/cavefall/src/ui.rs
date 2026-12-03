@@ -11,6 +11,10 @@ use crate::{GameState, Session};
 
 /// Rock colour.
 pub const ROCK: Color = Color::rgb(150, 115, 80);
+/// Cracked rock in a plug (blastable, and it should look it).
+pub const CRACKED: Color = Color::rgb(200, 95, 60);
+/// A live mining charge.
+pub const CHARGE: Color = Color::rgb(255, 255, 255);
 /// Loose rubble colour.
 pub const RUBBLE: Color = Color::rgb(185, 150, 110);
 /// Stranded miners.
@@ -64,13 +68,31 @@ pub fn draw(w: &mut World) {
                 let p = Point::new(cam.x + x, cam.y + y);
                 let color = match t.tile(p) {
                     termarc::physics::Tile::Empty => continue,
-                    termarc::physics::Tile::Rock => ROCK,
+                    termarc::physics::Tile::Rock => {
+                        if level.plugs.iter().any(|plug| plug.contains(p)) {
+                            CRACKED
+                        } else {
+                            ROCK
+                        }
+                    }
                     termarc::physics::Tile::Bedrock => {
                         level.pad_at(p).map_or(FRAME, |pad| pad_color(pad.kind))
                     }
                 };
                 canvas.set(Point::new(x, y), color);
             }
+        }
+    }
+    for (b, _) in w.query::<(&RigidBody, &crate::charges::Charge)>().iter() {
+        let (pos, _) = b.interpolated(alpha);
+        let p = (pos - origin).floor_point();
+        for d in [
+            Point::new(0, 0),
+            Point::new(1, 0),
+            Point::new(0, 1),
+            Point::new(1, 1),
+        ] {
+            canvas.set(p + d, CHARGE);
         }
     }
     for (b, r) in w.query::<(&RigidBody, &Rubble)>().iter() {
@@ -142,8 +164,8 @@ fn draw_hud(w: &World, ship: Option<(RigidBody, Ship)>, size: Size, origin: Vec2
     };
     if let Some((b, s)) = ship {
         let fuel = s.fuel.round() as i32;
-        let bar: String = (0..10)
-            .map(|i| if i * 10 < fuel { '█' } else { '░' })
+        let bar: String = (0..8)
+            .map(|i| if i * 25 < fuel * 2 { '█' } else { '░' })
             .collect();
         let fuel_color = if fuel < 20 {
             Color::RED
@@ -159,24 +181,30 @@ fn draw_hud(w: &World, ship: Option<(RigidBody, Ship)>, size: Size, origin: Vec2
         } else {
             Color::RED
         };
-        put(&mut l, format!("SPEED {speed:4.1}"), speed_color);
+        put(&mut l, format!("SPD {speed:4.1}"), speed_color);
         let tilt = b.heading().to_degrees();
         let tilt_color = if tilt.abs() < tuning::LAND_TILT.to_degrees() {
             Color::GREEN
         } else {
             Color::YELLOW
         };
-        put(&mut l, format!("TILT {tilt:+4.0}°"), tilt_color);
+        put(&mut l, format!("TILT {tilt:+3.0}°"), tilt_color);
+    }
+    if let Some((_, s)) = ship {
+        let rack: String = (0..crate::charges::MAX_CHARGES)
+            .map(|i| if i < s.charges { '◆' } else { '◇' })
+            .collect();
+        put(&mut l, rack, CRACKED);
     }
     let rescue = *w.resource::<Rescue>();
     let aboard = ship.map_or(0, |(_, s)| s.passengers);
     put(
         &mut l,
-        format!("MINERS {}/{} ▲{aboard}", rescue.rescued, rescue.total),
+        format!("MINERS {}/{}▲{aboard}", rescue.rescued, rescue.total),
         MINER,
     );
     put(&mut l, "♥".repeat(session.lives as usize), Color::RED);
-    put(&mut l, format!("CAVE {}", level.number), Color::GREY);
+    put(&mut l, format!("C{}", level.number), Color::GREY);
     put(&mut l, format!("SCORE {}", session.score), Color::WHITE);
 
     let toast = w.resource::<Toast>();
@@ -244,10 +272,11 @@ fn draw_overlay(w: &World, state: GameState, size: Size) {
             ),
             (String::new(), Color::WHITE),
             (
-                "w/↑ thrust   a d / ← → rotate   space latch engine".into(),
+                "w/↑ thrust   a d / ← → rotate   f fire charge".into(),
                 Color::GREY,
             ),
-            ("p / Esc pause".into(), Color::GREY),
+            ("Blast through cracked red rock.".into(), Color::WHITE),
+            ("space latch engine   p / Esc pause".into(), Color::GREY),
             (String::new(), Color::WHITE),
             ("Enter: launch    q: quit".into(), Color::YELLOW),
         ],

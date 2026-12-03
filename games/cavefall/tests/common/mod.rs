@@ -64,6 +64,7 @@ pub fn test_cave(miners: usize) -> (Terrain, Level) {
             seed: 0,
             pads,
             miners: vec![RESCUE; miners],
+            plugs: vec![],
         },
     )
 }
