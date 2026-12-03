@@ -5,8 +5,11 @@
 //! views. Offscreen rendering with [`device::Offscreen`] lets tests read frames back and compare
 //! them with the CPU [`reference`](mod@reference) renderer.
 
+pub mod atlas;
 pub mod cells;
 pub mod device;
+pub mod font;
+pub mod image_io;
 pub mod reference;
 mod window;
 

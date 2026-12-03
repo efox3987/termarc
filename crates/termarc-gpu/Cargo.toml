@@ -15,6 +15,11 @@ winit = "0.30"
 pollster = "1"
 bytemuck = { version = "1", features = ["derive"] }
 log = "0.4"
+swash = "0.2"
+fontdb = "0.24"
+etagere = "0.3"
+png = "0.18"
+unicode-width = "0.2"
 
 [dev-dependencies]
 proptest.workspace = true

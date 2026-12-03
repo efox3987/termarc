@@ -3,11 +3,13 @@
 
 use proptest::prelude::*;
 use termarc_core::{Attrs, Color, Glyph, Point, Size};
+use termarc_gpu::atlas::{GLYPH_ATLAS, Glyphs};
 use termarc_gpu::cells::{
-    self, CellPass, DEFAULT_BG, DEFAULT_FG, FLAG_DIM, FLAG_REVERSE, FLAG_UNDERLINE, FLAG_WIDE_LEFT,
-    FLAG_WIDE_RIGHT, Layout,
+    self, CellGpu, CellPass, DEFAULT_BG, DEFAULT_FG, FLAG_DIM, FLAG_REVERSE, FLAG_UNDERLINE,
+    FLAG_WIDE_LEFT, FLAG_WIDE_RIGHT, Layout,
 };
 use termarc_gpu::device::{self, Gpu, Offscreen, TARGET_FORMAT};
+use termarc_gpu::font::Fonts;
 use termarc_gpu::reference;
 use termarc_render::{CellBuffer, Frame};
 
@@ -15,37 +17,52 @@ fn rgb((r, g, b): (u8, u8, u8)) -> u32 {
     (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
 }
 
+fn glyphs() -> Glyphs {
+    Glyphs::new(Fonts::bundled_only(), 14.0, (8, 18), 2048)
+}
+
+fn pack1(g: Glyph) -> CellGpu {
+    let mut out = Vec::new();
+    cells::pack_row(&[g], &mut glyphs(), &mut out);
+    out[0]
+}
+
 #[test]
 fn packing_resolves_colours_and_flags() {
-    let g = Glyph::new('a');
-    let c = cells::pack(&g, None);
-    assert_eq!(
-        (c.glyph, c.fg, c.bg, c.flags),
-        ('a' as u32, rgb(DEFAULT_FG), rgb(DEFAULT_BG), 0)
+    let c = pack1(Glyph::new('a'));
+    assert_ne!(
+        c.glyph & GLYPH_ATLAS,
+        0,
+        "a visible glyph gets an atlas slot"
     );
-    let g = Glyph::new(' ')
-        .fg(Color::rgb(1, 2, 3))
-        .bg(Color::rgb(4, 5, 6));
-    let c = cells::pack(&g, None);
+    assert_eq!((c.fg, c.bg, c.flags), (rgb(DEFAULT_FG), rgb(DEFAULT_BG), 0));
+    let c = pack1(
+        Glyph::new(' ')
+            .fg(Color::rgb(1, 2, 3))
+            .bg(Color::rgb(4, 5, 6)),
+    );
     assert_eq!((c.glyph, c.fg, c.bg), (0, 0x010203, 0x040506));
     let all = Attrs::REVERSE | Attrs::DIM | Attrs::UNDERLINE;
-    let c = cells::pack(&Glyph::new('x').attrs(all), None);
+    let c = pack1(Glyph::new('x').attrs(all));
     assert_eq!(c.flags, FLAG_REVERSE | FLAG_DIM | FLAG_UNDERLINE);
     // bold beats dim, as on the terminal
-    let c = cells::pack(&Glyph::new('x').attrs(Attrs::DIM | Attrs::BOLD), None);
+    let c = pack1(Glyph::new('x').attrs(Attrs::DIM | Attrs::BOLD));
     assert_eq!(c.flags & FLAG_DIM, 0);
 }
 
 #[test]
-fn wide_glyphs_flag_both_halves() {
+fn wide_glyphs_share_one_double_width_slot() {
     let mut f = Frame::new(Size::new(4, 1));
     f.layer(0).glyph(Point::new(1, 0), Glyph::new('漢'));
     let buf = CellBuffer::rasterize(&f);
     let mut row = Vec::new();
-    cells::pack_row(buf.row(0), &mut row);
+    cells::pack_row(buf.row(0), &mut glyphs(), &mut row);
     assert_eq!(row[1].flags & FLAG_WIDE_LEFT, FLAG_WIDE_LEFT);
     assert_eq!(row[2].flags & FLAG_WIDE_RIGHT, FLAG_WIDE_RIGHT);
-    assert_eq!(row[2].glyph, 0);
+    assert_eq!(
+        row[2].glyph, row[1].glyph,
+        "the right half draws from the same slot"
+    );
     assert_eq!(row[0].flags | row[3].flags, 0);
 }
 
@@ -116,6 +133,10 @@ fn build(w: u16, h: u16, specs: &[CellSpec]) -> CellBuffer {
     CellBuffer::rasterize(&f)
 }
 
+fn pass_for(gpu: &Gpu, px: f32) -> CellPass {
+    CellPass::new(gpu, TARGET_FORMAT, Fonts::bundled_only(), px)
+}
+
 fn render(gpu: &Gpu, pass: &mut CellPass, buf: &CellBuffer, layout: Layout) -> Vec<u8> {
     let target = Offscreen::new(gpu, layout.target.0, layout.target.1);
     pass.render_to(gpu, buf, layout, &target.view);
@@ -124,7 +145,7 @@ fn render(gpu: &Gpu, pass: &mut CellPass, buf: &CellBuffer, layout: Layout) -> V
 
 fn check(gpu: &Gpu, pass: &mut CellPass, buf: &CellBuffer, layout: Layout) {
     let got = render(gpu, pass, buf, layout);
-    let want = reference::render(buf, layout);
+    let want = reference::render(buf, layout, pass.glyphs());
     let d = reference::compare(&got, &want, 2);
     assert!(
         d.within(0.005),
@@ -144,7 +165,7 @@ proptest! {
         specs in prop::collection::vec(cell_spec(), 1..288),
     ) {
         let Some(gpu) = device::shared() else { return Ok(()) };
-        let mut pass = CellPass::new(gpu, TARGET_FORMAT);
+        let mut pass = pass_for(gpu, ch as f32 * 0.75);
         let buf = build(w, h, &specs);
         let target = (u32::from(w) * cw + pad.0, u32::from(h) * ch + pad.1);
         check(gpu, &mut pass, &buf, Layout::centred(buf.size(), (cw, ch), target));
@@ -158,8 +179,8 @@ proptest! {
         ),
     ) {
         let Some(gpu) = device::shared() else { return Ok(()) };
-        let mut incremental = CellPass::new(gpu, TARGET_FORMAT);
-        let mut full = CellPass::new(gpu, TARGET_FORMAT);
+        let mut incremental = pass_for(gpu, 12.0);
+        let mut full = pass_for(gpu, 12.0);
         let mut prev: Option<CellBuffer> = None;
         for (specs, shrink) in frames {
             // occasionally change the grid size too
@@ -187,7 +208,7 @@ proptest! {
 #[test]
 fn an_unchanged_frame_uploads_nothing() {
     let Some(gpu) = device::shared() else { return };
-    let mut pass = CellPass::new(gpu, TARGET_FORMAT);
+    let mut pass = pass_for(gpu, 12.0);
     let mut f = Frame::new(Size::new(30, 10));
     f.layer(0)
         .text(Point::new(1, 1), "hello", Default::default());
@@ -207,7 +228,7 @@ fn an_unchanged_frame_uploads_nothing() {
 #[test]
 fn a_big_grid_grows_the_buffer_and_still_matches() {
     let Some(gpu) = device::shared() else { return };
-    let mut pass = CellPass::new(gpu, TARGET_FORMAT);
+    let mut pass = pass_for(gpu, 12.0);
     for (w, h) in [(4, 2), (200, 60), (3, 3)] {
         let specs: Vec<CellSpec> = (0..usize::from(w) * usize::from(h))
             .map(|i| CellSpec {

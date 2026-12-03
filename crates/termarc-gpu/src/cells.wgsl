@@ -1,7 +1,10 @@
 // The cell pass: one full-screen triangle; each pixel finds its cell in a storage buffer and
-// blends the cell's glyph coverage between its background and foreground colours.
+// blends the cell's glyph between its background and foreground colours.
 //
-// Cell layout (4 × u32): glyph, fg (0xRRGGBB sRGB), bg (0xRRGGBB sRGB), flags.
+// Cell layout (4 × u32): glyph code, fg (0xRRGGBB sRGB), bg (0xRRGGBB sRGB), flags.
+// Glyph codes (see atlas.rs): bits 0-12 atlas x, 13-25 atlas y, 29 atlas, 30 colour,
+// 31 procedural. Atlas texels are fetched with integer loads, so the CPU reference can
+// reproduce them exactly.
 
 struct Uniforms {
     // cell size in physical pixels
@@ -12,15 +15,22 @@ struct Uniforms {
     grid: vec2<u32>,
     // colour outside the grid (0xRRGGBB)
     margin: u32,
-    _pad: u32,
+    // coverage curve exponent (TEXT_CONTRAST)
+    contrast: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var<storage, read> cells: array<vec4<u32>>;
+@group(0) @binding(2) var mask_atlas: texture_2d<f32>;
+@group(0) @binding(3) var colour_atlas: texture_2d<f32>;
 
 const FLAG_REVERSE: u32 = 1u;
 const FLAG_DIM: u32 = 2u;
 const FLAG_UNDERLINE: u32 = 4u;
+const FLAG_WIDE_RIGHT: u32 = 16u;
+
+const GLYPH_ATLAS: u32 = 0x20000000u;
+const GLYPH_COLOUR: u32 = 0x40000000u;
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -44,17 +54,14 @@ fn unpack(rgb: u32) -> vec3<f32> {
     return vec3<f32>(srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b));
 }
 
-// Glyph coverage in 0..1 at `local` (pixels within the cell). Filled in by later phases
-// (atlas glyphs, procedural glyphs); for now only the underline draws ink.
-fn coverage(glyph: u32, flags: u32, local: vec2<f32>) -> f32 {
-    var c = 0.0;
+fn underline(flags: u32, local: vec2<f32>) -> f32 {
     if (flags & FLAG_UNDERLINE) != 0u {
         let thick = max(1.0, floor(u.cell.y / 16.0));
         if local.y >= u.cell.y - thick * 2.0 && local.y < u.cell.y - thick {
-            c = 1.0;
+            return 1.0;
         }
     }
-    return c;
+    return 0.0;
 }
 
 @fragment
@@ -77,6 +84,20 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (c.w & FLAG_DIM) != 0u {
         fg = mix(bg, fg, 0.6);
     }
-    let a = coverage(c.x, c.w, local);
-    return vec4<f32>(mix(bg, fg, a), 1.0);
+    var col = bg;
+    if (c.x & GLYPH_ATLAS) != 0u {
+        var texel = vec2<i32>(i32(c.x & 0x1fffu), i32((c.x >> 13u) & 0x1fffu)) + vec2<i32>(floor(local));
+        if (c.w & FLAG_WIDE_RIGHT) != 0u {
+            texel.x += i32(u.cell.x);
+        }
+        if (c.x & GLYPH_COLOUR) != 0u {
+            let ink = textureLoad(colour_atlas, texel, 0);
+            col = mix(bg, ink.rgb, ink.a);
+        } else {
+            let a = textureLoad(mask_atlas, texel, 0).r;
+            col = mix(bg, fg, 1.0 - pow(1.0 - a, u.contrast));
+        }
+    }
+    col = mix(col, fg, underline(c.w, local));
+    return vec4<f32>(col, 1.0);
 }

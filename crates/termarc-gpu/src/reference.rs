@@ -6,7 +6,10 @@
 
 use termarc_render::CellBuffer;
 
-use crate::cells::{self, CellGpu, FLAG_DIM, FLAG_REVERSE, FLAG_UNDERLINE, Layout};
+use crate::atlas::{self, GLYPH_ATLAS, GLYPH_COLOUR, Glyphs};
+use crate::cells::{
+    self, CellGpu, FLAG_DIM, FLAG_REVERSE, FLAG_UNDERLINE, FLAG_WIDE_RIGHT, Layout, TEXT_CONTRAST,
+};
 use crate::device::srgb_to_linear;
 
 /// The linear→sRGB transfer function, per channel (0..=1).
@@ -39,20 +42,24 @@ fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     ]
 }
 
-/// Glyph coverage at `local` (pixel centre within the cell), as `cells.wgsl` computes it.
-pub fn coverage(cell: &CellGpu, cell_size: (f32, f32), local: (f32, f32)) -> f32 {
-    let mut c = 0.0;
+fn underline(cell: &CellGpu, cell_size: (f32, f32), local: (f32, f32)) -> f32 {
     if cell.flags & FLAG_UNDERLINE != 0 {
         let thick = (cell_size.1 / 16.0).floor().max(1.0);
         if local.1 >= cell_size.1 - thick * 2.0 && local.1 < cell_size.1 - thick {
-            c = 1.0;
+            return 1.0;
         }
     }
-    c
+    0.0
 }
 
-/// One cell's colour at `local`, in linear RGB.
-pub fn shade(cell: &CellGpu, cell_size: (f32, f32), local: (f32, f32)) -> [f32; 3] {
+/// One cell's colour at `local` (pixel centre within the cell), in linear RGB, exactly as
+/// `cells.wgsl` computes it.
+pub fn shade(
+    cell: &CellGpu,
+    glyphs: &Glyphs,
+    cell_size: (f32, f32),
+    local: (f32, f32),
+) -> [f32; 3] {
     let mut fg = unpack(cell.fg);
     let mut bg = unpack(cell.bg);
     if cell.flags & FLAG_REVERSE != 0 {
@@ -61,15 +68,33 @@ pub fn shade(cell: &CellGpu, cell_size: (f32, f32), local: (f32, f32)) -> [f32; 
     if cell.flags & FLAG_DIM != 0 {
         fg = mix(bg, fg, 0.6);
     }
-    mix(bg, fg, coverage(cell, cell_size, local))
+    let mut col = bg;
+    if cell.glyph & GLYPH_ATLAS != 0 {
+        let (sx, sy) = atlas::slot(cell.glyph);
+        let mut tx = sx + local.0.floor() as u32;
+        let ty = sy + local.1.floor() as u32;
+        if cell.flags & FLAG_WIDE_RIGHT != 0 {
+            tx += cell_size.0 as u32;
+        }
+        if cell.glyph & GLYPH_COLOUR != 0 {
+            let t = glyphs.colour.pixel(tx, ty);
+            let ink = [0, 1, 2].map(|i| srgb_to_linear(f32::from(t[i]) / 255.0));
+            col = mix(bg, ink, f32::from(t[3]) / 255.0);
+        } else {
+            let a = f32::from(glyphs.mask.pixel(tx, ty)[0]) / 255.0;
+            col = mix(bg, fg, 1.0 - (1.0 - a).powf(TEXT_CONTRAST));
+        }
+    }
+    mix(col, fg, underline(cell, cell_size, local))
 }
 
-/// Render `buf` with `layout`, returning tightly packed sRGB RGBA8 rows.
-pub fn render(buf: &CellBuffer, layout: Layout) -> Vec<u8> {
+/// Render `buf` with `layout`, returning tightly packed sRGB RGBA8 rows. Glyphs come from
+/// (and are added to) `glyphs`: pass the GPU pass's cache to compare against it.
+pub fn render(buf: &CellBuffer, layout: Layout, glyphs: &mut Glyphs) -> Vec<u8> {
     let size = buf.size();
     let mut packed = Vec::with_capacity(size.area());
     for y in 0..size.h {
-        cells::pack_row(buf.row(y), &mut packed);
+        cells::pack_row(buf.row(y), glyphs, &mut packed);
     }
     let (tw, th) = layout.target;
     let cell = (layout.cell.0 as f32, layout.cell.1 as f32);
@@ -93,7 +118,7 @@ pub fn render(buf: &CellBuffer, layout: Layout) -> Vec<u8> {
             let cy = (p.1 / cell.1).floor() as usize;
             let c = &packed[cy * usize::from(size.w) + cx];
             let local = (p.0 - cx as f32 * cell.0, p.1 - cy as f32 * cell.1);
-            out.extend_from_slice(&encode(shade(c, cell, local)));
+            out.extend_from_slice(&encode(shade(c, glyphs, cell, local)));
         }
     }
     out

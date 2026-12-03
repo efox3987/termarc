@@ -3,13 +3,16 @@
 //! Each frame is rasterised to a [`CellBuffer`] by the shared rasteriser, diffed against the
 //! previous one row by row, and only changed rows are uploaded (16 bytes per cell). One draw
 //! call then shades every pixel from its cell, so the cost doesn't depend on how much is on
-//! screen, and a frame that didn't change uploads nothing.
+//! screen, and a frame that didn't change uploads nothing. Glyphs come from the atlases in
+//! [`crate::atlas`], rasterised the first time a frame uses them.
 
 use bytemuck::{Pod, Zeroable};
 use termarc_core::{Attrs, Color, Glyph};
 use termarc_render::{CONTINUATION, CellBuffer};
 
+use crate::atlas::{AtlasTextures, GlyphKey, Glyphs};
 use crate::device::{Gpu, Offscreen};
+use crate::font::{FaceStyle, Fonts};
 
 /// Default foreground for `Color::Reset` (same as the SVG exporter's).
 pub const DEFAULT_FG: (u8, u8, u8) = (204, 204, 204);
@@ -24,14 +27,18 @@ pub const FLAG_DIM: u32 = 2;
 pub const FLAG_UNDERLINE: u32 = 4;
 /// First cell of a double-width glyph.
 pub const FLAG_WIDE_LEFT: u32 = 8;
-/// Second cell of a double-width glyph.
+/// Second cell of a double-width glyph (it shows the right half of the left cell's glyph).
 pub const FLAG_WIDE_RIGHT: u32 = 16;
+
+/// Exponent of the coverage curve `1 - (1 - a)^k`: blending in linear space makes thin
+/// strokes look washed out, so coverage is lifted slightly.
+pub const TEXT_CONTRAST: f32 = 1.3;
 
 /// One cell as the shader sees it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
 pub struct CellGpu {
-    /// What to draw: 0 for nothing; otherwise a glyph code (see later phases).
+    /// What to draw: 0 for nothing, otherwise a glyph code (see [`crate::atlas`]).
     pub glyph: u32,
     /// Foreground, 0xRRGGBB sRGB.
     pub fg: u32,
@@ -50,44 +57,53 @@ pub fn resolve(c: Color, default: (u8, u8, u8)) -> u32 {
     rgb_u32(c.to_rgb().unwrap_or(default))
 }
 
-/// Pack one cell. `next` is the cell to its right (for double-width glyphs).
-pub fn pack(g: &Glyph, next: Option<&Glyph>) -> CellGpu {
-    let mut flags = 0;
-    if g.attrs.contains(Attrs::REVERSE) {
-        flags |= FLAG_REVERSE;
-    }
-    // bold wins over dim, as on the terminal backend
-    if g.attrs.contains(Attrs::DIM) && !g.attrs.contains(Attrs::BOLD) {
-        flags |= FLAG_DIM;
-    }
-    if g.attrs.contains(Attrs::UNDERLINE) {
-        flags |= FLAG_UNDERLINE;
-    }
-    let glyph = match g.ch {
-        ' ' => 0,
-        CONTINUATION => {
-            flags |= FLAG_WIDE_RIGHT;
-            0
-        }
-        c => {
-            if next.is_some_and(|n| n.ch == CONTINUATION) {
-                flags |= FLAG_WIDE_LEFT;
-            }
-            c as u32
-        }
-    };
-    CellGpu {
-        glyph,
-        fg: resolve(g.fg, DEFAULT_FG),
-        bg: g.bg.map_or(rgb_u32(DEFAULT_BG), |c| resolve(c, DEFAULT_BG)),
-        flags,
-    }
-}
-
-/// Pack a whole row.
-pub fn pack_row(row: &[Glyph], out: &mut Vec<CellGpu>) {
+/// Pack one row, resolving glyphs through `glyphs`.
+pub fn pack_row(row: &[Glyph], glyphs: &mut Glyphs, out: &mut Vec<CellGpu>) {
+    let mut left = CellGpu::default();
     for (i, g) in row.iter().enumerate() {
-        out.push(pack(g, row.get(i + 1)));
+        let mut flags = 0;
+        if g.attrs.contains(Attrs::REVERSE) {
+            flags |= FLAG_REVERSE;
+        }
+        // bold wins over dim, as on the terminal backend
+        if g.attrs.contains(Attrs::DIM) && !g.attrs.contains(Attrs::BOLD) {
+            flags |= FLAG_DIM;
+        }
+        if g.attrs.contains(Attrs::UNDERLINE) {
+            flags |= FLAG_UNDERLINE;
+        }
+        let glyph = match g.ch {
+            CONTINUATION => {
+                if left.flags & FLAG_WIDE_LEFT != 0 {
+                    flags |= FLAG_WIDE_RIGHT;
+                    left.glyph
+                } else {
+                    0
+                }
+            }
+            ch => {
+                let wide = row.get(i + 1).is_some_and(|n| n.ch == CONTINUATION);
+                if wide {
+                    flags |= FLAG_WIDE_LEFT;
+                }
+                glyphs.code(GlyphKey {
+                    ch,
+                    style: FaceStyle {
+                        bold: g.attrs.contains(Attrs::BOLD),
+                        italic: g.attrs.contains(Attrs::ITALIC),
+                    },
+                    wide,
+                })
+            }
+        };
+        let cell = CellGpu {
+            glyph,
+            fg: resolve(g.fg, DEFAULT_FG),
+            bg: g.bg.map_or(rgb_u32(DEFAULT_BG), |c| resolve(c, DEFAULT_BG)),
+            flags,
+        };
+        out.push(cell);
+        left = cell;
     }
 }
 
@@ -125,7 +141,7 @@ struct Uniforms {
     origin: [f32; 2],
     grid: [u32; 2],
     margin: u32,
-    _pad: u32,
+    contrast: f32,
 }
 
 /// Upload statistics of the last [`CellPass::prepare`].
@@ -135,26 +151,52 @@ pub struct UploadStats {
     pub rows: usize,
     /// Bytes written to the cell buffer.
     pub bytes: usize,
-    /// Whether everything was re-uploaded (first frame, resize, invalidate).
+    /// Bytes written to the glyph atlases.
+    pub atlas_bytes: usize,
+    /// Whether everything was re-uploaded (first frame, resize, invalidate, atlas flush).
     pub full: bool,
 }
 
-/// GPU resources of the cell pass, and the previous frame for diffing.
+/// GPU resources of the cell pass, the glyph cache, and the previous frame for diffing.
 pub struct CellPass {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
     storage: Option<wgpu::Buffer>,
     bind_group: Option<wgpu::BindGroup>,
+    bound_generation: u64,
     capacity: usize,
+    glyphs: Glyphs,
+    textures: AtlasTextures,
+    font_px: f32,
     prev: Option<CellBuffer>,
     scratch: Vec<CellGpu>,
     last: UploadStats,
 }
 
+fn entry(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty,
+        count: None,
+    }
+}
+
+fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    entry(
+        binding,
+        wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+    )
+}
+
 impl CellPass {
-    /// Build the pipeline for targets of `format`.
-    pub fn new(gpu: &Gpu, format: wgpu::TextureFormat) -> CellPass {
+    /// A pass for targets of `format`, drawing glyphs from `fonts` at `font_px` pixels per em.
+    pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, fonts: Fonts, font_px: f32) -> CellPass {
         let device = &gpu.device;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cells"),
@@ -163,26 +205,24 @@ impl CellPass {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cells"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
+                entry(
+                    0,
+                    wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
+                ),
+                entry(
+                    1,
+                    wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
-                    count: None,
-                },
+                ),
+                texture_entry(2),
+                texture_entry(3),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -221,17 +261,34 @@ impl CellPass {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let max = device.limits().max_texture_dimension_2d;
+        let glyphs = Glyphs::new(fonts, font_px, (1, 1), max);
+        let textures = AtlasTextures::new(gpu, &glyphs);
         CellPass {
             pipeline,
             layout,
             uniforms,
             storage: None,
             bind_group: None,
+            bound_generation: u64::MAX,
             capacity: 0,
+            glyphs,
+            textures,
+            font_px,
             prev: None,
             scratch: Vec::new(),
             last: UploadStats::default(),
         }
+    }
+
+    /// Change the glyph size (pixels per em). Glyphs are re-rasterised on demand.
+    pub fn set_font_px(&mut self, px: f32) {
+        self.font_px = px;
+    }
+
+    /// The glyph cache (the CPU reference samples the same atlases).
+    pub fn glyphs(&mut self) -> &mut Glyphs {
+        &mut self.glyphs
     }
 
     /// Forget the previous frame: the next `prepare` uploads everything.
@@ -244,48 +301,65 @@ impl CellPass {
         self.last
     }
 
-    /// Upload what changed since the last frame, and the layout.
-    pub fn prepare(&mut self, gpu: &Gpu, buf: &CellBuffer, layout: Layout) {
-        let size = buf.size();
-        let cells = size.area().max(1);
+    fn ensure_capacity(&mut self, gpu: &Gpu, cells: usize) {
         if cells > self.capacity {
             let capacity = cells.next_power_of_two();
-            let storage = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            self.storage = Some(gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("cells"),
                 size: (capacity * std::mem::size_of::<CellGpu>()) as u64,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
-            });
-            self.bind_group = Some(gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("cells"),
-                layout: &self.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.uniforms.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: storage.as_entire_binding(),
-                    },
-                ],
             }));
-            self.storage = Some(storage);
             self.capacity = capacity;
             self.prev = None;
+            self.bind_group = None;
         }
+    }
+
+    fn ensure_bind_group(&mut self, gpu: &Gpu) {
+        if self.bind_group.is_some() && self.bound_generation == self.textures.generation {
+            return;
+        }
+        let storage = self.storage.as_ref().expect("allocated before binding");
+        self.bind_group = Some(gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cells"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniforms.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: storage.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.textures.mask),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&self.textures.colour),
+                },
+            ],
+        }));
+        self.bound_generation = self.textures.generation;
+    }
+
+    /// Upload rows that changed since the last frame (all of them if `full`).
+    fn upload_rows(&mut self, gpu: &Gpu, buf: &CellBuffer, full: bool) -> UploadStats {
+        let size = buf.size();
         let storage = self.storage.as_ref().expect("allocated above");
-        let full = self.prev.as_ref().is_none_or(|p| p.size() != size);
         let row_bytes = usize::from(size.w) * std::mem::size_of::<CellGpu>();
         let mut stats = UploadStats {
             full,
             ..Default::default()
         };
+        let prev = self.prev.as_ref();
+        let changed = |y: u16| full || prev.is_some_and(|p| p.row(y) != buf.row(y));
         // runs of consecutive changed rows go up in one write
         let mut y = 0;
         while y < size.h {
-            let changed =
-                |y: u16| full || self.prev.as_ref().is_some_and(|p| p.row(y) != buf.row(y));
             if !changed(y) {
                 y += 1;
                 continue;
@@ -296,7 +370,7 @@ impl CellPass {
             }
             self.scratch.clear();
             for r in start..y {
-                pack_row(buf.row(r), &mut self.scratch);
+                pack_row(buf.row(r), &mut self.glyphs, &mut self.scratch);
             }
             gpu.queue.write_buffer(
                 storage,
@@ -306,12 +380,31 @@ impl CellPass {
             stats.rows += usize::from(y - start);
             stats.bytes += self.scratch.len() * std::mem::size_of::<CellGpu>();
         }
+        stats
+    }
+
+    /// Upload what changed since the last frame, new glyphs, and the layout.
+    pub fn prepare(&mut self, gpu: &Gpu, buf: &CellBuffer, layout: Layout) {
+        let size = buf.size();
+        self.ensure_capacity(gpu, size.area().max(1));
+        self.glyphs.configure(self.font_px, layout.cell);
+        let mut full =
+            self.glyphs.take_flushed() || self.prev.as_ref().is_none_or(|p| p.size() != size);
+        let mut stats = self.upload_rows(gpu, buf, full);
+        if self.glyphs.take_flushed() {
+            // the atlas filled up mid-frame: codes packed earlier are stale, so repack it all
+            full = true;
+            stats = self.upload_rows(gpu, buf, full);
+        }
+        stats.full = full;
+        stats.atlas_bytes = self.textures.sync(gpu, &mut self.glyphs);
+        self.ensure_bind_group(gpu);
         let u = Uniforms {
             cell: [layout.cell.0 as f32, layout.cell.1 as f32],
             origin: [layout.origin.0 as f32, layout.origin.1 as f32],
             grid: [u32::from(size.w), u32::from(size.h)],
             margin: rgb_u32(DEFAULT_BG),
-            _pad: 0,
+            contrast: TEXT_CONTRAST,
         };
         gpu.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
@@ -365,7 +458,8 @@ impl CellPass {
     }
 }
 
-/// Render a cell buffer offscreen and read the pixels back (tests and screenshots).
+/// Render a cell buffer offscreen, filling the target exactly, and read the pixels back
+/// (tests and screenshots).
 pub fn render_offscreen(
     gpu: &Gpu,
     pass: &mut CellPass,

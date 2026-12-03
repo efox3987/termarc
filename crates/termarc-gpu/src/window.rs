@@ -30,6 +30,7 @@ use winit::window::{Window, WindowId};
 
 use crate::cells::{CellPass, Layout};
 use crate::device::Gpu;
+use crate::font::{Fonts, cell_metrics};
 
 /// How the window starts out.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,8 +39,9 @@ pub struct GpuOptions {
     pub title: String,
     /// Initial size of the grid, in cells.
     pub grid: Size,
-    /// Size of one cell in logical pixels (before HiDPI scaling).
-    pub cell: (f32, f32),
+    /// Font size in logical pixels per em (before HiDPI scaling). The cell size follows
+    /// from the font's metrics.
+    pub font_size: f32,
     /// Wait for vertical sync (no tearing) rather than presenting as fast as possible.
     pub vsync: bool,
 }
@@ -49,7 +51,7 @@ impl Default for GpuOptions {
         GpuOptions {
             title: "termarc".into(),
             grid: Size::new(100, 32),
-            cell: (10.0, 20.0),
+            font_size: 15.0,
             vsync: true,
         }
     }
@@ -79,16 +81,21 @@ struct WinState {
 type Shared = Rc<RefCell<WinState>>;
 
 impl WinState {
+    fn scale(&self) -> f32 {
+        self.surfaced
+            .as_ref()
+            .map_or(1.0, |s| s.window.scale_factor() as f32)
+    }
+
+    /// Font size in physical pixels.
+    fn font_px(&self) -> f32 {
+        self.opts.font_size * self.scale()
+    }
+
     /// Cell size in whole physical pixels (whole pixels keep every cell edge crisp).
     fn cell_px(&self) -> (f32, f32) {
-        let scale = self
-            .surfaced
-            .as_ref()
-            .map_or(1.0, |s| s.window.scale_factor() as f32);
-        (
-            (self.opts.cell.0 * scale).round().max(1.0),
-            (self.opts.cell.1 * scale).round().max(1.0),
-        )
+        let m = cell_metrics(self.font_px());
+        (m.width as f32, m.height as f32)
     }
 
     fn cells_for(&self, px: PhysicalSize<u32>) -> Size {
@@ -120,9 +127,10 @@ impl WinState {
     }
 
     fn create(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+        let m = cell_metrics(self.opts.font_size);
         let size = LogicalSize::new(
-            f64::from(self.opts.grid.w) * f64::from(self.opts.cell.0),
-            f64::from(self.opts.grid.h) * f64::from(self.opts.cell.1),
+            f64::from(self.opts.grid.w) * f64::from(m.width),
+            f64::from(self.opts.grid.h) * f64::from(m.height),
         );
         let attrs = Window::default_attributes()
             .with_title(self.opts.title.clone())
@@ -161,7 +169,8 @@ impl WinState {
         config.desired_maximum_frame_latency = 1;
         surface.configure(&gpu.device, &config);
         log::info!("termarc-gpu: {} → {:?}", gpu.describe(), config.format);
-        let cells = CellPass::new(&gpu, config.format);
+        let font_px = self.opts.font_size * window.scale_factor() as f32;
+        let cells = CellPass::new(&gpu, config.format, Fonts::new(), font_px);
         self.surfaced = Some(Surfaced {
             window,
             surface,
@@ -190,7 +199,11 @@ impl WinState {
             }
             WindowEvent::Resized(px) => self.resize(px),
             WindowEvent::ScaleFactorChanged { .. } => {
-                if let Some(px) = self.surfaced.as_ref().map(|s| s.window.inner_size()) {
+                // glyphs are re-rasterised at the new size
+                let font_px = self.font_px();
+                if let Some(s) = &mut self.surfaced {
+                    s.cells.set_font_px(font_px);
+                    let px = s.window.inner_size();
                     self.resize(px);
                 }
             }
