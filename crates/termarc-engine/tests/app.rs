@@ -427,3 +427,95 @@ fn step_until() {
         .unwrap();
     assert_eq!(n, 5);
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Ship {
+    Thrust,
+}
+
+/// A thrust-style system: counts fixed steps during which Thrust is held.
+fn thrust_app(key_release: bool, clock: &ManualClock) -> App {
+    let backend = HeadlessBackend::new(4, 1).with_key_release(key_release);
+    let mut app = App::new()
+        .with_backend(backend)
+        .clock(clock.clone())
+        .with_actions(ActionMap::new().with('w', Ship::Thrust))
+        .with_resource(0u32);
+    app.add_system(Stage::FixedUpdate, |w: &mut World| {
+        if w.resource::<ActionState<Ship>>().held(Ship::Thrust) {
+            *w.resource_mut::<u32>() += 1;
+        }
+    });
+    app
+}
+
+fn advance(app: &mut App, clock: &ManualClock, ms: u64) {
+    clock.advance(Duration::from_millis(ms));
+    app.step().unwrap();
+}
+
+#[test]
+fn hold_mode_comes_from_backend() {
+    for (release, mode) in [(true, HoldMode::Exact), (false, HoldMode::Repeat)] {
+        let clock = ManualClock::new();
+        let mut app = thrust_app(release, &clock);
+        app.step().unwrap();
+        assert_eq!(app.world().resource::<Input>().hold_mode(), mode);
+    }
+}
+
+#[test]
+fn thrust_held_exact_mode() {
+    let clock = ManualClock::new();
+    let mut app = thrust_app(true, &clock);
+    app.step().unwrap();
+    app.backend_mut::<HeadlessBackend>().unwrap().push_key('w');
+    advance(&mut app, &clock, 1); // press
+    for _ in 0..60 {
+        advance(&mut app, &clock, 16); // ~1 s with no further input
+    }
+    // 961 ms elapsed at a 60 Hz fixed step = 57 whole steps, every one of them thrusting
+    let steps = *app.world().resource::<u32>();
+    assert_eq!(steps, 961 * 60 / 1000, "held for every fixed step");
+    app.backend_mut::<HeadlessBackend>()
+        .unwrap()
+        .push_key_up('w');
+    advance(&mut app, &clock, 17);
+    let after_release = *app.world().resource::<u32>();
+    for _ in 0..30 {
+        advance(&mut app, &clock, 17);
+    }
+    assert_eq!(
+        *app.world().resource::<u32>(),
+        after_release,
+        "no thrust after release"
+    );
+}
+
+#[test]
+fn thrust_held_repeat_mode() {
+    let clock = ManualClock::new();
+    let mut app = thrust_app(false, &clock);
+    app.step().unwrap();
+    // OS auto-repeat: press, 400 ms delay, then a repeat every ~33 ms for a second
+    app.press('w');
+    advance(&mut app, &clock, 1);
+    let mut t = 0;
+    while t < 1400 {
+        if t >= 400 && (t - 400) % 33 == 0 {
+            app.press('w');
+        }
+        advance(&mut app, &clock, 1);
+        t += 1;
+    }
+    let held_steps = *app.world().resource::<u32>();
+    assert!(
+        held_steps >= 80,
+        "continuously held across the repeat delay: {held_steps}"
+    );
+    for _ in 0..20 {
+        advance(&mut app, &clock, 10);
+    }
+    let input = app.world().resource::<Input>();
+    assert!(!input.held('w'), "released after repeats stop");
+}

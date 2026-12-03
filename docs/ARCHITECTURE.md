@@ -46,6 +46,19 @@ Commands queued by a system are flushed right after it runs.
 - The only `unsafe` is in the `&mut T` fetch (distinct dense indices from a held `RefMut`); Miri runs in CI.
 - `Events<T>`: double-buffered, per-reader cursors; each reader sees each event once.
 
+## Input: presses and held keys
+
+Backends report `InputEvent::Key` (press or auto-repeat) and, when `Capabilities::key_release`
+is true, `InputEvent::KeyUp`. The terminal backend enables the kitty keyboard protocol when the
+terminal answers its query (flags pushed at `init`, popped on shutdown, `Drop` and panic;
+`TERMARC_KEYBOARD=legacy` opts out); shifted letters are normalised to the shifted character.
+
+`Input::held(key)` works in two modes chosen at start from the backend's capabilities:
+`HoldMode::Exact` (press until release) or `HoldMode::Repeat` (held while auto-repeat presses
+keep arriving: a 550 ms grace after the first press covers the OS repeat delay, 120 ms after
+repeats; tunable with `HoldTiming`). Losing focus releases everything. `ActionState::held(action)`
+maps held keys through the `ActionMap`, ignoring modifiers.
+
 ## State machine
 
 `State<S>` is a stack. `NextState` queues `set`, `push`, `pop`, `pop_to_bottom`, `reset`; transitions run

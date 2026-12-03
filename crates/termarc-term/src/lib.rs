@@ -22,7 +22,10 @@ pub use input::translate_event;
 
 use crossterm::QueueableCommand;
 use crossterm::cursor::{Hide, Show};
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use crossterm::event::{
+    DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
+};
 use crossterm::style::{Attribute, ResetColor, SetAttribute};
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use std::collections::VecDeque;
@@ -36,21 +39,39 @@ use termarc_render::{Backend, Capabilities, ColorDepth, Frame, InputBackend, Ren
 
 /// Whether a real terminal is currently in raw/alternate-screen mode (read by the panic hook).
 static REAL_TERMINAL_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Whether the real terminal currently has keyboard enhancement flags pushed.
+static REAL_KEYBOARD_ENHANCED: AtomicBool = AtomicBool::new(false);
 static HOOK: Once = Once::new();
 
+/// Keyboard protocol flags requested when the terminal supports them: press/repeat/release
+/// for every key (including plain letters), with shifted keys reported as the shifted
+/// character (alternate keys).
+fn keyboard_flags() -> KeyboardEnhancementFlags {
+    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+        | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+        | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
+        | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
+}
+
 /// Bytes that put a terminal into game mode.
-fn enter_sequence(mouse: bool) -> io::Result<Vec<u8>> {
+fn enter_sequence(mouse: bool, keyboard: bool) -> io::Result<Vec<u8>> {
     let mut b = Vec::new();
     b.queue(EnterAlternateScreen)?.queue(Hide)?;
     if mouse {
         b.queue(EnableMouseCapture)?;
     }
+    if keyboard {
+        b.queue(PushKeyboardEnhancementFlags(keyboard_flags()))?;
+    }
     Ok(b)
 }
 
 /// Bytes that restore a terminal.
-fn leave_sequence(mouse: bool) -> io::Result<Vec<u8>> {
+fn leave_sequence(mouse: bool, keyboard: bool) -> io::Result<Vec<u8>> {
     let mut b = Vec::new();
+    if keyboard {
+        b.queue(PopKeyboardEnhancementFlags)?;
+    }
     if mouse {
         b.queue(DisableMouseCapture)?;
     }
@@ -65,7 +86,8 @@ fn leave_sequence(mouse: bool) -> io::Result<Vec<u8>> {
 pub fn restore_terminal() {
     if REAL_TERMINAL_ACTIVE.swap(false, Ordering::SeqCst) {
         let mut out = io::stdout();
-        if let Ok(seq) = leave_sequence(true) {
+        let keyboard = REAL_KEYBOARD_ENHANCED.swap(false, Ordering::SeqCst);
+        if let Ok(seq) = leave_sequence(true, keyboard) {
             let _ = out.write_all(&seq);
             let _ = out.flush();
         }
@@ -98,6 +120,10 @@ pub struct TerminalBackend<W: Write = Stdout> {
     mode: Mode,
     mouse: bool,
     active: bool,
+    /// Try (real) / simulate (virtual) the keyboard enhancement protocol.
+    want_keyboard: bool,
+    /// Enhancement flags are pushed right now: key releases are reported.
+    keyboard: bool,
 }
 
 impl TerminalBackend<Stdout> {
@@ -109,6 +135,8 @@ impl TerminalBackend<Stdout> {
             mode: Mode::Real,
             mouse: false,
             active: false,
+            want_keyboard: std::env::var("TERMARC_KEYBOARD").map_or(true, |v| v != "legacy"),
+            keyboard: false,
         })
     }
 }
@@ -126,6 +154,8 @@ impl<W: Write + 'static> TerminalBackend<W> {
             },
             mouse: false,
             active: false,
+            want_keyboard: false,
+            keyboard: false,
         }
     }
 
@@ -133,6 +163,19 @@ impl<W: Write + 'static> TerminalBackend<W> {
     pub fn with_mouse(mut self, enabled: bool) -> Self {
         self.mouse = enabled;
         self
+    }
+
+    /// Real terminal: whether to try the keyboard enhancement protocol (key releases) at
+    /// `init` (default: yes, unless `TERMARC_KEYBOARD=legacy`). Virtual terminal: pretend the
+    /// terminal supports it (default: no).
+    pub fn with_keyboard_enhancement(mut self, enabled: bool) -> Self {
+        self.want_keyboard = enabled;
+        self
+    }
+
+    /// Whether key releases are currently being reported.
+    pub fn keyboard_enhanced(&self) -> bool {
+        self.keyboard
     }
 
     /// Override the detected color depth.
@@ -191,6 +234,7 @@ impl<W: Write + 'static> RenderBackend for TerminalBackend<W> {
         Capabilities {
             color: self.renderer.depth(),
             mouse: self.mouse,
+            key_release: self.keyboard,
             name: "terminal",
         }
     }
@@ -242,8 +286,15 @@ impl<W: Write + 'static> Backend for TerminalBackend<W> {
             install_panic_hook();
             terminal::enable_raw_mode().map_err(Error::from)?;
             REAL_TERMINAL_ACTIVE.store(true, Ordering::SeqCst);
+            // Terminals that don't answer the query time out (an error): treat as unsupported.
+            self.keyboard =
+                self.want_keyboard && terminal::supports_keyboard_enhancement().unwrap_or(false);
+            REAL_KEYBOARD_ENHANCED.store(self.keyboard, Ordering::SeqCst);
+        } else {
+            self.keyboard = self.want_keyboard;
         }
-        self.out.write_all(&enter_sequence(self.mouse)?)?;
+        self.out
+            .write_all(&enter_sequence(self.mouse, self.keyboard)?)?;
         self.out.flush()?;
         self.renderer.invalidate();
         self.active = true;
@@ -255,9 +306,12 @@ impl<W: Write + 'static> Backend for TerminalBackend<W> {
             return Ok(());
         }
         self.active = false;
-        self.out.write_all(&leave_sequence(self.mouse)?)?;
+        self.out
+            .write_all(&leave_sequence(self.mouse, self.keyboard)?)?;
         self.out.flush()?;
+        self.keyboard = false;
         if matches!(self.mode, Mode::Real) {
+            REAL_KEYBOARD_ENHANCED.store(false, Ordering::SeqCst);
             REAL_TERMINAL_ACTIVE.store(false, Ordering::SeqCst);
             terminal::disable_raw_mode()?;
         }
@@ -268,11 +322,12 @@ impl<W: Write + 'static> Backend for TerminalBackend<W> {
 impl<W: Write> Drop for TerminalBackend<W> {
     fn drop(&mut self) {
         if self.active {
-            if let Ok(seq) = leave_sequence(self.mouse) {
+            if let Ok(seq) = leave_sequence(self.mouse, self.keyboard) {
                 let _ = self.out.write_all(&seq);
                 let _ = self.out.flush();
             }
             if matches!(self.mode, Mode::Real) {
+                REAL_KEYBOARD_ENHANCED.store(false, Ordering::SeqCst);
                 REAL_TERMINAL_ACTIVE.store(false, Ordering::SeqCst);
                 let _ = terminal::disable_raw_mode();
             }

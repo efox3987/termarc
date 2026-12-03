@@ -9,6 +9,8 @@ cargo run -p delve --release -- --seed 42     # play Delve
 cargo run -p termarc --example walker          # turn-based FOV demo
 cargo run -p termarc --example bouncing        # realtime fixed-timestep demo
 cargo run -p termarc-term --example term_smoke # terminal backend smoke test
+cargo run -p termarc --example canvas          # Braille particles + half-block sky
+cargo run -p termarc --example input_probe     # how this terminal reports held keys
 ./scripts/ci.sh                                # the full quality gate
 ```
 

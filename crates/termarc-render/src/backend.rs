@@ -25,6 +25,9 @@ pub struct Capabilities {
     pub color: ColorDepth,
     /// Whether mouse events are reported.
     pub mouse: bool,
+    /// Whether key releases are reported (`InputEvent::KeyUp`). When false, the engine
+    /// infers held keys from auto-repeat.
+    pub key_release: bool,
     /// Human-readable backend name.
     pub name: &'static str,
 }
@@ -72,6 +75,7 @@ pub struct HeadlessBackend {
     presents: usize,
     initialized: bool,
     color: ColorDepth,
+    key_release: bool,
 }
 
 impl HeadlessBackend {
@@ -86,6 +90,7 @@ impl HeadlessBackend {
             presents: 0,
             initialized: false,
             color: ColorDepth::TrueColor,
+            key_release: true,
         }
     }
 
@@ -99,6 +104,17 @@ impl HeadlessBackend {
     pub fn with_color_depth(mut self, depth: ColorDepth) -> Self {
         self.color = depth;
         self
+    }
+
+    /// Pretend the platform does (or doesn't) report key releases.
+    pub fn with_key_release(mut self, enabled: bool) -> Self {
+        self.key_release = enabled;
+        self
+    }
+
+    /// Queue a key release.
+    pub fn push_key_up(&mut self, key: impl Into<KeyEvent>) -> &mut Self {
+        self.push_input(InputEvent::KeyUp(key.into()))
     }
 
     /// Queue an input event.
@@ -162,6 +178,7 @@ impl RenderBackend for HeadlessBackend {
         Capabilities {
             color: self.color,
             mouse: true,
+            key_release: self.key_release,
             name: "headless",
         }
     }

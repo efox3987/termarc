@@ -44,19 +44,25 @@ fn key_code(c: ct::KeyCode) -> Option<KeyCode> {
 }
 
 /// Translate one crossterm event. Returns `None` for events the engine doesn't model
-/// (key releases, pastes, media keys, ...).
+/// (pastes, media keys, ...). Repeats become presses; releases become `KeyUp`.
 pub fn translate_event(ev: ct::Event) -> Option<InputEvent> {
     match ev {
         ct::Event::Key(k) => {
-            if k.kind == ct::KeyEventKind::Release {
-                return None;
-            }
-            let code = key_code(k.code)?;
+            let mut code = key_code(k.code)?;
             let mut m = mods(k.modifiers);
-            if matches!(code, KeyCode::Char(_)) {
-                m.shift = false; // characters arrive already shifted
+            if let KeyCode::Char(c) = code {
+                // Legacy terminals send letters already shifted. With the keyboard protocol a
+                // shifted letter can arrive as base key + SHIFT: normalize to the shifted char.
+                if m.shift && c.is_ascii_lowercase() {
+                    code = KeyCode::Char(c.to_ascii_uppercase());
+                }
+                m.shift = false;
             }
-            Some(InputEvent::Key(KeyEvent::with_mods(code, m)))
+            let ev = KeyEvent::with_mods(code, m);
+            Some(match k.kind {
+                ct::KeyEventKind::Release => InputEvent::KeyUp(ev),
+                ct::KeyEventKind::Press | ct::KeyEventKind::Repeat => InputEvent::Key(ev),
+            })
         }
         ct::Event::Mouse(m) => {
             let kind = match m.kind {
@@ -134,11 +140,33 @@ mod tests {
     }
 
     #[test]
-    fn release_ignored_repeat_kept() {
+    fn release_becomes_key_up_and_shift_normalizes() {
         assert_eq!(
             translate_event(key(ct::KeyCode::Char('x'), M::NONE, K::Release)),
-            None
+            Some(InputEvent::KeyUp(KeyEvent::char('x')))
         );
+        assert_eq!(
+            translate_event(key(ct::KeyCode::Up, M::NONE, K::Release)),
+            Some(InputEvent::KeyUp(KeyEvent::new(KeyCode::Up)))
+        );
+        // keyboard-protocol style: base key + SHIFT
+        assert_eq!(
+            translate_event(key(ct::KeyCode::Char('q'), M::SHIFT, K::Press)),
+            Some(InputEvent::Key(KeyEvent::char('Q')))
+        );
+        // alternate key already shifted (symbols)
+        assert_eq!(
+            translate_event(key(ct::KeyCode::Char('>'), M::SHIFT, K::Press)),
+            Some(InputEvent::Key(KeyEvent::char('>')))
+        );
+        assert_eq!(
+            translate_event(key(ct::KeyCode::Char('c'), M::CONTROL | M::SHIFT, K::Press)),
+            Some(InputEvent::Key(KeyEvent::ctrl('C')))
+        );
+    }
+
+    #[test]
+    fn repeat_kept_as_press() {
         assert_eq!(
             translate_event(key(ct::KeyCode::Char('x'), M::NONE, K::Repeat)),
             Some(InputEvent::Key(KeyEvent::char('x')))

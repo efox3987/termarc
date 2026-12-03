@@ -227,6 +227,55 @@ fn shutdown_restores_and_is_idempotent() {
 }
 
 #[test]
+fn keyboard_enhancement_pushed_and_popped() {
+    let buf = SharedBuf::default();
+    let mut t =
+        TerminalBackend::virtual_terminal(buf.clone(), Size::new(4, 2), ColorDepth::TrueColor)
+            .with_keyboard_enhancement(true);
+    assert!(!t.capabilities().key_release, "not active before init");
+    t.init().unwrap();
+    assert!(t.capabilities().key_release);
+    let enter = String::from_utf8_lossy(&buf.take()).to_string();
+    assert!(enter.contains("\x1b[>15u"), "push flags 1|2|4|8: {enter:?}");
+    t.shutdown().unwrap();
+    assert!(!t.keyboard_enhanced());
+    let leave = String::from_utf8_lossy(&buf.take()).to_string();
+    let pop_at = leave.find("\x1b[<1u").expect("pop flags");
+    assert!(
+        pop_at < leave.find("\x1b[?1049l").unwrap(),
+        "pop before leaving the alt screen"
+    );
+
+    // default virtual terminal: legacy keyboard, no protocol bytes
+    let buf = SharedBuf::default();
+    let mut t =
+        TerminalBackend::virtual_terminal(buf.clone(), Size::new(4, 2), ColorDepth::TrueColor);
+    t.init().unwrap();
+    assert!(!t.capabilities().key_release);
+    t.shutdown().unwrap();
+    let all = String::from_utf8_lossy(&buf.take()).to_string();
+    assert!(
+        !all.contains("\x1b[>") && !all.contains("\x1b[<1u"),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn keyboard_enhancement_popped_on_panic() {
+    let buf = SharedBuf::default();
+    let b2 = buf.clone();
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let mut t = TerminalBackend::virtual_terminal(b2, Size::new(4, 2), ColorDepth::TrueColor)
+            .with_keyboard_enhancement(true);
+        t.init().unwrap();
+        panic!("crash with protocol active");
+    }));
+    assert!(r.is_err());
+    let s = String::from_utf8_lossy(&buf.take()).to_string();
+    assert!(s.contains("\x1b[<1u"), "flags popped during unwind");
+}
+
+#[test]
 fn panic_while_active_restores_terminal() {
     let buf = SharedBuf::default();
     let b2 = buf.clone();

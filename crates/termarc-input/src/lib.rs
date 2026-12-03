@@ -101,6 +101,23 @@ impl KeyEvent {
     }
 }
 
+impl KeyCode {
+    /// The code used to track held keys: letters are lowercased, so holding `w` stays held
+    /// when shift is pressed or released mid-hold.
+    pub fn hold_key(self) -> KeyCode {
+        match self {
+            KeyCode::Char(c) => KeyCode::Char(c.to_ascii_lowercase()),
+            other => other,
+        }
+    }
+}
+
+impl From<char> for KeyCode {
+    fn from(c: char) -> Self {
+        KeyCode::Char(c)
+    }
+}
+
 impl From<KeyCode> for KeyEvent {
     fn from(code: KeyCode) -> Self {
         KeyEvent::new(code)
@@ -240,8 +257,11 @@ pub struct MouseEvent {
 /// Any input a backend can report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InputEvent {
-    /// A key was pressed.
+    /// A key was pressed (or auto-repeated).
     Key(KeyEvent),
+    /// A key was released. Only sent by backends whose
+    /// `Capabilities::key_release` is true.
+    KeyUp(KeyEvent),
     /// Mouse activity.
     Mouse(MouseEvent),
     /// The drawable area changed size.
@@ -290,6 +310,14 @@ mod tests {
         for bad in ["", "ctrl+", "hyper+x", "f0", "f25", "fx", "nope"] {
             assert!(bad.parse::<KeyEvent>().is_err(), "{bad} should fail");
         }
+    }
+
+    #[test]
+    fn hold_key_normalizes_letters() {
+        assert_eq!(KeyCode::Char('W').hold_key(), KeyCode::Char('w'));
+        assert_eq!(KeyCode::Char('>').hold_key(), KeyCode::Char('>'));
+        assert_eq!(KeyCode::Up.hold_key(), KeyCode::Up);
+        assert_eq!(KeyCode::from('x'), KeyCode::Char('x'));
     }
 
     #[test]

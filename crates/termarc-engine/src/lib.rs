@@ -20,7 +20,7 @@ mod state;
 mod time;
 
 pub use app::{App, AppExit, Redraw, ScheduleTarget, Viewport};
-pub use input::{Action, ActionMap, ActionState, Input, keys};
+pub use input::{Action, ActionMap, ActionState, HoldMode, HoldTiming, Input, keys};
 pub use plugin::{DefaultPlugins, ExitOnCtrlC, LogPlugin, Plugin};
 pub use schedule::{
     Condition, IntoLabel, IntoSystemConfig, Label, Schedule, Stage, SystemConfig, SystemLabel,

@@ -1,5 +1,5 @@
 use crate::Plugin;
-use crate::input::{Action, ActionMap, ActionState, Input};
+use crate::input::{Action, ActionMap, ActionState, HoldMode, Input};
 use crate::schedule::{IntoSystemConfig, Schedule, Stage};
 use crate::state::{
     OnEnter, OnExit, StateSchedules, StateValue, apply_transitions, init_state, validate_state,
@@ -330,6 +330,12 @@ impl App {
             b.init()?;
             let size = b.size()?;
             self.world.resource_mut::<Viewport>().size = size;
+            let mode = if b.capabilities().key_release {
+                HoldMode::Exact
+            } else {
+                HoldMode::Repeat
+            };
+            self.world.resource_mut::<Input>().set_hold_mode(mode);
         }
         self.started = true;
         self.last_frame_start = self.clock.now();
@@ -446,7 +452,7 @@ impl App {
         self.world.update_events();
         let steps = self.world.resource_mut::<Time>().tick(now);
         self.world.resource_mut::<Redraw>().requested = false;
-        self.world.resource_mut::<Input>().begin_frame();
+        self.world.resource_mut::<Input>().begin_frame(now);
 
         for ev in self.take_frame_input() {
             match ev {
@@ -462,6 +468,7 @@ impl App {
             self.world.resource_mut::<Input>().handle(&ev);
             self.world.send_event(ev);
         }
+        self.world.resource_mut::<Input>().end_events();
         for f in self.action_updaters.clone() {
             f(&mut self.world);
         }
