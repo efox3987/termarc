@@ -1,0 +1,25 @@
+[package]
+name = "termarc-gpu"
+description = "GPU backend for termarc (wgpu): cell grid, pixel graphics, ray-traced lighting, grid-world views."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+termarc-core.workspace = true
+termarc-input.workspace = true
+termarc-render.workspace = true
+wgpu = "30"
+winit = "0.30"
+pollster = "1"
+bytemuck = { version = "1", features = ["derive"] }
+log = "0.4"
+
+[dev-dependencies]
+proptest.workspace = true
+termarc-engine.workspace = true
+termarc-ecs.workspace = true
+
+[lints]
+workspace = true

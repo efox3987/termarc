@@ -38,6 +38,8 @@
 pub use termarc_core as core;
 pub use termarc_ecs as ecs;
 pub use termarc_engine as engine;
+#[cfg(feature = "gpu")]
+pub use termarc_gpu as gpu;
 pub use termarc_grid as grid;
 pub use termarc_input as input;
 pub use termarc_particles as particles;
@@ -62,6 +64,8 @@ pub mod prelude {
         Recording, Redraw, ReplayEnd, ReplayOptions, ReplayStatus, Stage, State, StateHash, Time,
         Viewport, in_state, keys, resource_exists, state_in_stack,
     };
+    #[cfg(feature = "gpu")]
+    pub use termarc_gpu::{GpuBackend, GpuOptions};
     pub use termarc_grid::{DijkstraMap, EnergyScheduler, Grid, astar, fov, line, mapgen};
     pub use termarc_input::{
         InputEvent, KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseKind,

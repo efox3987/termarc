@@ -13,7 +13,7 @@ use std::time::Duration;
 use termarc_core::{Error, Result, Size};
 use termarc_ecs::{Component, EventReader, Events, World};
 use termarc_input::{InputEvent, KeyEvent};
-use termarc_render::{Backend, Frame, HeadlessBackend};
+use termarc_render::{Backend, Frame, FrameDue, HeadlessBackend, Steppable};
 
 /// Send this event to stop the app at the end of the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +101,8 @@ pub struct App {
     validators: Vec<fn(&mut World) -> Result<()>>,
     action_updaters: Vec<fn(&mut World)>,
     pending_input: VecDeque<InputEvent>,
+    /// At least one frame has run (the first is never delayed).
+    ran_frame: bool,
     exit_reader: EventReader<AppExit>,
     started: bool,
     exit: bool,
@@ -182,6 +184,7 @@ impl App {
             validators: Vec::new(),
             action_updaters: Vec::new(),
             pending_input: VecDeque::new(),
+            ran_frame: false,
             exit_reader: EventReader::default(),
             started: false,
             exit: false,
@@ -511,7 +514,14 @@ impl App {
                 "App::run needs a backend; call with_backend first",
             ));
         }
-        let result = self.run_loop();
+        let result = match self.start() {
+            Err(e) => Err(e),
+            Ok(()) => match self.backend.as_mut().and_then(|b| b.take_driver()) {
+                // a window system owns the main thread and steps the app when frames are due
+                Some(driver) => driver.run(&mut self),
+                None => self.run_loop(),
+            },
+        };
         let shutdown = self.backend.as_mut().map_or(Ok(()), |b| b.shutdown());
         let saved = self.save_recording();
         result.and(shutdown).and(saved)
@@ -576,6 +586,40 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    /// When the next frame is due, mirroring [`App::wait`]'s rules for every loop mode and for
+    /// replay pacing, without blocking.
+    fn next_frame_due(&self, input_waiting: bool) -> FrameDue {
+        if self.exit {
+            return FrameDue::OnInput;
+        }
+        if !self.ran_frame {
+            return FrameDue::Now;
+        }
+        if let Some(p) = self.player.as_ref().filter(|p| !p.done) {
+            if p.opts.speed <= 0.0 {
+                return FrameDue::Now;
+            }
+            let gap = p.rec.frames.get(p.next).map_or(Duration::ZERO, |f| f.delta);
+            let wait = gap.div_f32(p.opts.speed).min(p.opts.max_wait);
+            return FrameDue::At(self.last_frame_start + wait);
+        }
+        match self.loop_mode {
+            LoopMode::Reactive { max_wait } => {
+                let redraw = self.world.resource::<Redraw>().requested;
+                if redraw || input_waiting || !self.pending_input.is_empty() {
+                    FrameDue::Now
+                } else {
+                    max_wait.map_or(FrameDue::OnInput, |m| {
+                        FrameDue::At(self.last_frame_start + m)
+                    })
+                }
+            }
+            LoopMode::Continuous { fps } => {
+                FrameDue::At(self.last_frame_start + Duration::from_secs(1) / fps.max(1))
+            }
+        }
     }
 
     fn drain_backend(&mut self) -> Result<()> {
@@ -680,6 +724,7 @@ impl App {
     }
 
     fn run_frame(&mut self) -> Result<()> {
+        self.ran_frame = true;
         let Some((now, frame_input)) = self.frame_source() else {
             if self.player.as_ref().is_some_and(|p| !p.done) && !self.exit {
                 // a replay with no frames at all
@@ -742,5 +787,20 @@ impl App {
         }
         self.finish_frame();
         Ok(())
+    }
+}
+
+impl Steppable for App {
+    fn step(&mut self) -> Result<()> {
+        App::step(self)
+    }
+    fn frame_due(&self, input_waiting: bool) -> FrameDue {
+        self.next_frame_due(input_waiting)
+    }
+    fn now(&self) -> Duration {
+        self.clock.now()
+    }
+    fn has_exited(&self) -> bool {
+        self.exit
     }
 }

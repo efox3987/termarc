@@ -1,0 +1,12 @@
+//! A GPU backend for termarc, built on [wgpu](https://wgpu.rs) and winit.
+//!
+//! [`GpuBackend`] draws the same frames as the terminal backend into a window: the cell grid
+//! with crisp glyphs, plus (in later phases) pixel graphics, ray-traced lighting and 3D grid
+//! views. Offscreen rendering with [`device::Offscreen`] lets tests read frames back and compare
+//! them with the CPU reference renderer.
+
+pub mod device;
+mod window;
+
+pub use device::{Gpu, Offscreen};
+pub use window::{GpuBackend, GpuOptions};

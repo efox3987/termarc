@@ -9,6 +9,7 @@ rust-version.workspace = true
 [features]
 default = ["term"]
 term = ["dep:termarc-term"]
+gpu = ["dep:termarc-gpu"]
 
 [dependencies]
 termarc-core.workspace = true
@@ -20,6 +21,7 @@ termarc-grid.workspace = true
 termarc-physics.workspace = true
 termarc-particles.workspace = true
 termarc-term = { workspace = true, optional = true }
+termarc-gpu = { workspace = true, optional = true }
 
 [dev-dependencies]
 vt100 = "0.18"

@@ -60,6 +60,43 @@ pub trait Backend: RenderBackend + InputBackend + Any {
     fn init(&mut self) -> Result<()>;
     /// Give the device back. Must be safe to call more than once.
     fn shutdown(&mut self) -> Result<()>;
+    /// A platform event loop that wants to own the main thread (a window system), if this
+    /// backend has one. The engine then lets it drive frames instead of polling with
+    /// timeouts. Called once, after [`Backend::init`]; the default is `None`.
+    fn take_driver(&mut self) -> Option<Box<dyn EventLoopDriver>> {
+        None
+    }
+}
+
+/// When the app wants its next frame (see [`Steppable::frame_due`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameDue {
+    /// Right away.
+    Now,
+    /// At this time on the app's clock.
+    At(Duration),
+    /// Only when input arrives.
+    OnInput,
+}
+
+/// An app as seen by an [`EventLoopDriver`]: something that can run one frame at a time and
+/// say when it next wants to.
+pub trait Steppable {
+    /// Run one frame, taking whatever input the backend has queued.
+    fn step(&mut self) -> Result<()>;
+    /// When the next frame is due, given whether input is waiting in the backend.
+    fn frame_due(&self, input_waiting: bool) -> FrameDue;
+    /// The app's clock.
+    fn now(&self) -> Duration;
+    /// Whether the app has exited.
+    fn has_exited(&self) -> bool;
+}
+
+/// A platform event loop that drives the app (see [`Backend::take_driver`]). It must step the
+/// app when [`Steppable::frame_due`] says so and return once the app has exited.
+pub trait EventLoopDriver {
+    /// Run until the app exits.
+    fn run(self: Box<Self>, app: &mut dyn Steppable) -> Result<()>;
 }
 
 /// An in-memory backend for tests and tooling: scripted input, recorded output.

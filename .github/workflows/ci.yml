@@ -3,10 +3,16 @@ on: [push, pull_request]
 jobs:
   ci:
     runs-on: ubuntu-latest
+    env:
+      # GPU tests run on Mesa's software Vulkan driver and must not skip
+      TERMARC_GPU_REQUIRED: "1"
+      WGPU_BACKEND: vulkan
     steps:
       - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1
       - uses: dtolnay/rust-toolchain@stable
         with: { components: "rustfmt, clippy" }
       - uses: dtolnay/rust-toolchain@nightly
         with: { components: "miri" }
+      - uses: Swatinem/rust-cache@v2
       - run: rustup default stable && ./scripts/ci.sh

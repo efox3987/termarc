@@ -107,7 +107,7 @@ pub fn draw(w: &mut World) {
     w.resource::<Particles>()
         .draw_braille(&mut canvas, alpha, origin);
     // miners: a 3-dot-tall figure; waving while waiting, legs moving while walking
-    let blink = (w.resource::<Time>().elapsed.as_millis() / 300) % 2 == 0;
+    let blink = (w.resource::<Time>().elapsed.as_millis() / 300).is_multiple_of(2);
     {
         let level = w.resource::<Level>();
         for m in w.query::<&Miner>().iter() {
