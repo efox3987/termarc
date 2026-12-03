@@ -31,13 +31,15 @@
 //!
 //! Crates: [`core`] (geometry, color, RNG), [`ecs`], [`input`], [`render`] (frames, layers,
 //! backend traits, headless backend, UI helpers), [`engine`] (app, scheduler, loop, states),
-//! [`grid`] (FOV, pathfinding, map generation, turn scheduling) and `term` (terminal backend).
+//! [`grid`] (FOV, pathfinding, map generation, turn scheduling), [`physics`] (rigid bodies)
+//! and `term` (terminal backend).
 
 pub use termarc_core as core;
 pub use termarc_ecs as ecs;
 pub use termarc_engine as engine;
 pub use termarc_grid as grid;
 pub use termarc_input as input;
+pub use termarc_physics as physics;
 pub use termarc_render as render;
 #[cfg(feature = "term")]
 pub use termarc_term as term;
@@ -47,19 +49,22 @@ pub use termarc_core::{Error, Result};
 /// Everything a typical game needs.
 pub mod prelude {
     pub use termarc_core::{
-        Attrs, Color, Dir, Error, Glyph, Named, Point, Rect, Result, Rng, Size,
+        Attrs, Color, Dir, Error, Glyph, Named, Point, Rect, Result, Rng, Size, Vec2,
     };
     pub use termarc_ecs::{
         Bundle, Commands, Entity, EventReader, Events, Res, ResMut, With, Without, World,
     };
     pub use termarc_engine::{
-        Action, ActionMap, ActionState, App, AppExit, Clock, DefaultPlugins, Input,
+        Action, ActionMap, ActionState, App, AppExit, Clock, DefaultPlugins, HoldMode, Input,
         IntoSystemConfig, Label, LoopMode, ManualClock, NextState, OnEnter, OnExit, Plugin, Redraw,
         Stage, State, Time, Viewport, in_state, keys, resource_exists, state_in_stack,
     };
     pub use termarc_grid::{DijkstraMap, EnergyScheduler, Grid, astar, fov, line, mapgen};
     pub use termarc_input::{
         InputEvent, KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseKind,
+    };
+    pub use termarc_physics::{
+        BodyKind, PHYSICS, PhysicsPlugin, PhysicsSettings, RigidBody, inertia,
     };
     pub use termarc_render::{
         Backend, BorderStyle, BrailleCanvas, Camera, CellBuffer, ColorDepth, Frame,

@@ -1,0 +1,24 @@
+[package]
+name = "termarc-physics"
+description = "2D rigid-body physics for termarc: bodies, forces, fixed-step integration (collisions come next)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+termarc-core.workspace = true
+termarc-ecs.workspace = true
+termarc-engine.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+termarc-render.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "physics"
+harness = false
+
+[lints]
+workspace = true

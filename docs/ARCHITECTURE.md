@@ -59,6 +59,15 @@ keep arriving: a 550 ms grace after the first press covers the OS repeat delay, 
 repeats; tunable with `HoldTiming`). Losing focus releases everything. `ActionState::held(action)`
 maps held keys through the `ActionMap`, ignoring modifiers.
 
+## Physics (`termarc-physics`)
+
+`RigidBody` components (dynamic, static, kinematic) are integrated once per fixed step by
+`PhysicsPlugin`'s system, labelled `PHYSICS`; force-applying systems run `.before(PHYSICS)` in
+`FixedUpdate`. Semi-implicit Euler keeps oscillating systems' energy bounded; results are
+bit-identical for the same inputs regardless of frame pacing. Bodies keep their previous pose so
+drawing uses `interpolated(Time::alpha)`. Units in Cavefall: Braille dots and seconds. Collisions,
+destructible terrain and particles are the next phases.
+
 ## State machine
 
 `State<S>` is a stack. `NextState` queues `set`, `push`, `pop`, `pop_to_bottom`, `reset`; transitions run

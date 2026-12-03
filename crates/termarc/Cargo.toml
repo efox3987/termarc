@@ -17,6 +17,7 @@ termarc-input.workspace = true
 termarc-render.workspace = true
 termarc-engine.workspace = true
 termarc-grid.workspace = true
+termarc-physics.workspace = true
 termarc-term = { workspace = true, optional = true }
 
 [dev-dependencies]

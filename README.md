@@ -11,6 +11,7 @@ cargo run -p termarc --example bouncing        # realtime fixed-timestep demo
 cargo run -p termarc-term --example term_smoke # terminal backend smoke test
 cargo run -p termarc --example canvas          # Braille particles + half-block sky
 cargo run -p termarc --example input_probe     # how this terminal reports held keys
+cargo run -p termarc --example flight          # rigid-body ship flown with held keys
 ./scripts/ci.sh                                # the full quality gate
 ```
 
@@ -22,6 +23,7 @@ cargo run -p termarc --example input_probe     # how this terminal reports held 
 | `termarc-render` | Frames, layers, draw commands, rasteriser, camera, UI widgets, backend traits, headless backend |
 | `termarc-term` | Terminal backend: diffed double buffer, color downsampling, input translation, panic-safe restore |
 | `termarc-engine` | App builder, plugins, staged scheduler, fixed/reactive main loop, time, actions, state stack |
+| `termarc-physics` | 2D rigid bodies: forces, torque, damping, fixed-step semi-implicit Euler, interpolation |
 | `termarc-grid` | Grid, symmetric shadowcasting FOV, A*, Dijkstra maps, Bresenham, map generators, energy scheduler |
 | `termarc` | Facade crate + `prelude` |
 | `games/delve` | The sample roguelike |
