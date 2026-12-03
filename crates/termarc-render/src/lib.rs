@@ -21,6 +21,7 @@ mod camera;
 pub mod canvas;
 mod frame;
 mod style;
+pub mod svg;
 pub mod ui;
 
 pub use backend::{
