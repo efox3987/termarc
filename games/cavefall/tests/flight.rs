@@ -267,3 +267,97 @@ fn pausing_during_a_crash_freezes_the_respawn() {
     assert_eq!(g.state(), GameState::Playing);
     assert!(g.ship().is_some());
 }
+
+#[test]
+fn the_hud_keeps_the_score_whole_at_any_width() {
+    let mut g = Game::with_miners(2);
+    {
+        let w = g.app.world();
+        let mut s = w.resource_mut::<cavefall::Session>();
+        s.score = 123_456;
+        s.lives = 6;
+    }
+    g.app.world().resource_mut::<Level>().number = 12;
+    g.place(Vec2::new(100.0, 50.0), Vec2::new(10.0, -8.0), -0.3);
+    for (width, all) in [(140u16, true), (80, false), (40, false)] {
+        g.app
+            .backend_mut::<HeadlessBackend>()
+            .unwrap()
+            .resize(Size::new(width, 24));
+        g.frames(2);
+        let top = g.app.screen().unwrap().lines().next().unwrap().to_string();
+        assert!(top.contains("SCORE 123456"), "{width} cols: {top}");
+        assert!(
+            termarc::render::ui::str_width(top.trim_end()) < usize::from(width),
+            "{width} cols: {top}"
+        );
+        if all {
+            for item in ["FUEL", "SPD", "TILT", "◆", "MINERS", "♥♥♥♥♥♥", "C12"] {
+                assert!(top.contains(item), "{width} cols lost {item}: {top}");
+            }
+        }
+        if width == 80 {
+            for item in ["FUEL", "SPD", "MINERS"] {
+                assert!(top.contains(item), "{width} cols lost {item}: {top}");
+            }
+        }
+    }
+}
+
+/// A pad is 2 dots tall and a Braille cell 4, so a pad often shares its cells with the rock
+/// below it; the pad's colour must win whatever the alignment, or pads vanish into the rock.
+#[test]
+fn pads_show_their_colour_at_every_alignment() {
+    use cavefall::level::Pad;
+    use termarc::physics::Tile;
+    let colours = [
+        PadKind::Start,
+        PadKind::Fuel,
+        PadKind::Target,
+        PadKind::Rescue,
+    ]
+    .map(|k| (k, cavefall::ui::pad_color(k)));
+    for offset in 0..4 {
+        let mut g = Game::new();
+        let floor = 80 + offset;
+        let mut t = Terrain::new(200, 100);
+        t.fill(Rect::new(0, floor, 200, 100 - floor), true);
+        t.fill_tile(Rect::new(0, 98, 200, 2), Tile::Bedrock);
+        let pads: Vec<Pad> = [
+            (PadKind::Start, 30),
+            (PadKind::Fuel, 60),
+            (PadKind::Target, 90),
+            (PadKind::Rescue, 120),
+        ]
+        .into_iter()
+        .map(|(kind, x)| Pad {
+            kind,
+            x,
+            top: floor,
+        })
+        .collect();
+        for p in &pads {
+            t.fill_tile(p.rect(), Tile::Bedrock);
+        }
+        t.take_dirty();
+        let level = Level {
+            number: 1,
+            seed: 0,
+            pads,
+            miners: vec![],
+            plugs: vec![],
+        };
+        cavefall::enter_level(g.app.world_mut(), t, level);
+        g.frames(3);
+        let frame = g
+            .app
+            .backend::<HeadlessBackend>()
+            .unwrap()
+            .last_frame()
+            .clone();
+        for (kind, colour) in colours {
+            let shown = frame.cells().iter().any(|c| c.ch != ' ' && c.fg == colour);
+            assert!(shown, "{kind:?} pad invisible with its top at y={floor}");
+        }
+    }
+}

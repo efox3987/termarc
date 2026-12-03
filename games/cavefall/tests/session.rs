@@ -271,3 +271,66 @@ fn terminal_bandwidth_stays_in_budget() {
     assert!(avg < 1_500, "average {avg} bytes/frame");
     assert!(p95 < 4_000, "95th percentile {p95} bytes/frame");
 }
+
+/// Every screen at every awkward terminal size, including resizes mid-flight: nothing panics,
+/// and the HUD and overlays clip instead of wrapping onto the cave.
+#[test]
+fn any_terminal_size() {
+    use cavefall::GameState;
+    let sizes = [
+        (1, 1),
+        (2, 3),
+        (10, 4),
+        (20, 6),
+        (39, 11),
+        (80, 24),
+        (200, 60),
+        (7, 50),
+    ];
+    let clock = ManualClock::new();
+    let mut app = cavefall::configure(App::headless(80, 24).clock(clock.clone()), 9);
+    let step = |app: &mut App| {
+        clock.advance(std::time::Duration::from_nanos(16_666_667));
+        app.step().unwrap();
+    };
+    let visit = |app: &mut App, what: &str| {
+        for (w, h) in sizes {
+            app.backend_mut::<HeadlessBackend>()
+                .unwrap()
+                .resize(Size::new(w, h));
+            for _ in 0..3 {
+                step(app);
+            }
+            let frame = app
+                .backend::<HeadlessBackend>()
+                .unwrap()
+                .last_frame()
+                .size();
+            assert_eq!(
+                frame,
+                Size::new(w, h),
+                "{what} at {w}x{h}: drawn at the new size"
+            );
+            assert!(app.screen().unwrap().lines().count() <= h as usize);
+        }
+    };
+    step(&mut app);
+    visit(&mut app, "title");
+    app.press(KeyCode::Enter);
+    step(&mut app);
+    visit(&mut app, "playing");
+    app.press('f');
+    app.press('p');
+    step(&mut app);
+    visit(&mut app, "paused");
+    let state = *app.world().resource::<State<GameState>>().get();
+    assert_eq!(state, GameState::Paused);
+    for next in [GameState::LevelComplete, GameState::GameOver] {
+        app.world()
+            .resource_mut::<NextState<GameState>>()
+            .reset(next);
+        step(&mut app);
+        assert_eq!(*app.world().resource::<State<GameState>>().get(), next);
+        visit(&mut app, &format!("{next:?}"));
+    }
+}

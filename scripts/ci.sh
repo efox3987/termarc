@@ -10,6 +10,7 @@ echo "== soak (release, 50 seeds x 2000 inputs)"
 cargo test --release -q -p delve --test soak -- --ignored
 echo "== soak (release, cavefall: 40 seeds x 6000 frames of random piloting)"
 cargo test --release -q -p cavefall --test session -- --ignored
+cargo test --release -q -p cavefall --test playthrough -- --ignored
 echo "== doctest";cargo test --workspace --doc
 echo "== docs";   RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps -q
 

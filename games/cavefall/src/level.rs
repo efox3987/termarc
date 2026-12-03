@@ -22,6 +22,11 @@ pub const CORRIDOR: f32 = 9.0;
 pub const SHIP_CLEARANCE: i32 = 5;
 /// Smallest radius of a rock plug sealing a tunnel (plugs grow to reach the tunnel walls).
 pub const PLUG_RADIUS: f32 = 12.0;
+/// Most rock (tiles) that may come loose when a plug shatters.
+pub const PLUG_MAX_LOOSE: usize = 40;
+/// How far (dots) a plug's edge stays from the air above any pad, so that blasting it doesn't
+/// drop its rubble onto a pad or a ship standing there.
+pub const PAD_MARGIN: f32 = 18.0;
 /// Half the width of a landing pad.
 pub const PAD_HALF: i32 = 8;
 
@@ -331,8 +336,11 @@ pub fn generate(seed: u64, number: u32) -> (Terrain, Level) {
         miners: Vec::new(),
         plugs: Vec::new(),
     };
+    // nothing may hang off a plug: drop what's loose first
+    t.detach_floating();
+    let mut support = t.supported_mask();
     for c in spots {
-        if plugs.len() >= difficulty.max_plugs || (!plugs.is_empty() && !flyable(&t, &probe)) {
+        if plugs.len() >= difficulty.max_plugs {
             break;
         }
         // a plug must bite into the tunnel walls; in an open cavern it couldn't seal anything
@@ -346,7 +354,7 @@ pub fn generate(seed: u64, number: u32) -> (Terrain, Level) {
             continue;
         };
         let radius = (wall_dist as f32 + 3.0).max(PLUG_RADIUS);
-        let clear_of_pads = pad_air.iter().all(|p| p.distance(c) > radius + 18.0);
+        let clear_of_pads = pad_air.iter().all(|p| p.distance(c) > radius + PAD_MARGIN);
         let clear_of_plugs = plugs
             .iter()
             .all(|q| q.center.distance(c) > q.radius + radius);
@@ -356,22 +364,41 @@ pub fn generate(seed: u64, number: u32) -> (Terrain, Level) {
         let plug = Plug { center: c, radius };
         let r = radius.ceil() as i32;
         let area = Rect::new(c.x as i32 - r, c.y as i32 - r, 2 * r + 1, 2 * r + 1);
-        let mut trial = t.clone();
-        for p in area.points().filter(|p| plug.contains(*p)) {
-            if !trial.is_solid(p) {
-                trial.set(p, true);
-            }
-        }
-        // keep it only if it is attached to rock that is itself anchored
-        let support = trial.supported_mask();
-        if !trial
-            .tile_index(c.floor_point())
-            .is_some_and(|i| support[i])
-        {
+        // keep it only if it is attached to rock that is itself anchored. The filled disc is
+        // one connected blob, so that holds exactly when one of its tiles, or a tile next to
+        // one, is anchored already: no need to flood-fill the trial terrain
+        let anchored = |p: Point| t.tile_index(p).is_some_and(|i| support[i]);
+        let attached = area.points().filter(|p| plug.contains(*p)).any(|p| {
+            anchored(p)
+                || [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                    .iter()
+                    .any(|(dx, dy)| anchored(p + Point::new(*dx, *dy)))
+        });
+        if !attached {
             continue;
         }
-        t = trial;
+        // shattering it must not bring the roof down: carving the disc may loosen only a little
+        let mut shattered = t.clone();
+        shattered.carve_circle(c, radius);
+        let loose: usize = shattered
+            .detach_floating()
+            .iter()
+            .map(|k| k.tiles.len())
+            .sum();
+        if loose > PLUG_MAX_LOOSE {
+            continue;
+        }
+        for p in area.points().filter(|p| plug.contains(*p)) {
+            if !t.is_solid(p) {
+                t.set(p, true);
+            }
+        }
         plugs.push(plug);
+        // the base is cut off: enough plugs
+        if !flyable(&t, &probe) {
+            break;
+        }
+        support = t.supported_mask();
     }
     t.detach_floating();
     t.take_dirty();
@@ -466,6 +493,11 @@ mod tests {
             prop_assert!(flyable_cleared(&t, &level), "seed {seed} level {number} not flyable");
             for plug in &level.plugs {
                 prop_assert_eq!(t.tile(plug.center.floor_point()), termarc::physics::Tile::Rock);
+                // shattering it brings down no more than a little rock
+                let mut shattered = t.clone();
+                shattered.carve_circle(plug.center, plug.radius);
+                let loose: usize = shattered.detach_floating().iter().map(|k| k.tiles.len()).sum();
+                prop_assert!(loose <= PLUG_MAX_LOOSE, "plug {plug:?} holds up {loose} tiles");
             }
             let rescue = level.pads.iter().filter(|p| p.kind == PadKind::Rescue).count();
             let d = crate::progress::Difficulty::for_cave(number);

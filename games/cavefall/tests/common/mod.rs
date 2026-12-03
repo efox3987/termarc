@@ -92,6 +92,16 @@ impl Game {
         enter_level(g.app.world_mut(), t, l);
         g
     }
+    /// A real run on generated caves: title screen, Enter, cave 1 of `seed`.
+    pub fn generated(seed: u64) -> Game {
+        let clock = ManualClock::new();
+        let mut app = cavefall::configure(App::headless(80, 24).clock(clock.clone()), seed);
+        app.step().unwrap();
+        let mut g = Game { app, clock };
+        g.key(KeyCode::Enter);
+        assert_eq!(g.state(), GameState::Playing);
+        g
+    }
     pub fn frames(&mut self, n: usize) {
         for _ in 0..n {
             self.clock.advance(STEP);

@@ -64,24 +64,26 @@ pub fn draw(w: &mut World) {
     {
         let t = w.resource::<Terrain>();
         let level = w.resource::<Level>();
+        // a Braille cell shows one colour, and the last dot set picks it: draw rock first and
+        // pads and bedrock after, so a 2-dot pad keeps its colour in a cell it shares with the
+        // rock beneath it
+        let mut on_top = Vec::new();
         for y in 0..i32::from(view.h) {
             for x in 0..i32::from(view.w) {
                 let p = Point::new(cam.x + x, cam.y + y);
-                let color = match t.tile(p) {
-                    termarc::physics::Tile::Empty => continue,
+                match t.tile(p) {
+                    termarc::physics::Tile::Empty => {}
                     termarc::physics::Tile::Rock => {
-                        if level.plugs.iter().any(|plug| plug.contains(p)) {
-                            CRACKED
-                        } else {
-                            ROCK
-                        }
+                        let cracked = level.plugs.iter().any(|plug| plug.contains(p));
+                        canvas.set(Point::new(x, y), if cracked { CRACKED } else { ROCK });
                     }
-                    termarc::physics::Tile::Bedrock => {
-                        level.pad_at(p).map_or(FRAME, |pad| pad_color(pad.kind))
-                    }
-                };
-                canvas.set(Point::new(x, y), color);
+                    termarc::physics::Tile::Bedrock => on_top.push((x, y, p)),
+                }
             }
+        }
+        for (x, y, p) in on_top {
+            let color = level.pad_at(p).map_or(FRAME, |pad| pad_color(pad.kind));
+            canvas.set(Point::new(x, y), color);
         }
     }
     for (b, _) in w.query::<(&RigidBody, &crate::charges::Charge)>().iter() {
@@ -147,6 +149,39 @@ pub fn draw(w: &mut World) {
     draw_overlay(w, state, size);
 }
 
+/// Lay out HUD items (priority, text, colour) left to right in `width` columns: two-space
+/// gaps if everything fits, else one-space gaps, else drop the items with the highest priority
+/// number until it fits. Returns each kept item's column.
+pub fn hud_layout(items: &[(u8, String, Color)], width: i32) -> Vec<(i32, String, Color)> {
+    let mut kept: Vec<&(u8, String, Color)> = items.iter().collect();
+    loop {
+        let text: i32 = kept
+            .iter()
+            .map(|(_, t, _)| widgets::str_width(t) as i32)
+            .sum();
+        let gaps = kept.len().saturating_sub(1) as i32;
+        let gap = if 1 + text + 2 * gaps < width { 2 } else { 1 };
+        if 1 + text + gap * gaps < width || kept.len() <= 1 {
+            let mut x = 1;
+            return kept
+                .into_iter()
+                .map(|(_, t, c)| {
+                    let at = x;
+                    x += widgets::str_width(t) as i32 + gap;
+                    (at, t.clone(), *c)
+                })
+                .collect();
+        }
+        let worst = kept
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, (p, _, _))| *p)
+            .map(|(i, _)| i)
+            .expect("more than one item");
+        kept.remove(worst);
+    }
+}
+
 fn draw_hud(w: &World, ship: Option<(RigidBody, Ship)>, size: Size, origin: Vec2, view: Size) {
     let session = *w.resource::<Session>();
     let level = w.resource::<Level>();
@@ -154,14 +189,11 @@ fn draw_hud(w: &World, ship: Option<(RigidBody, Ship)>, size: Size, origin: Vec2
     let mut l = frame.layer(5);
     let hud = Rect::new(0, 0, i32::from(size.w), 1);
     l.clear(hud, Style::DEFAULT.on(Color::rgb(20, 20, 28)));
-    let mut x = 1;
-    let mut put = |l: &mut LayerMut<'_>, text: String, color: Color| {
-        l.text(
-            Point::new(x, 0),
-            text.clone(),
-            Style::fg(color).on(Color::rgb(20, 20, 28)),
-        );
-        x += widgets::str_width(&text) as i32 + 2;
+    // items in display order, each with a priority: when the row is too narrow, the gaps
+    // shrink, then the least important items go (the score always stays)
+    let mut items: Vec<(u8, String, Color)> = Vec::new();
+    let mut put = |_: &mut LayerMut<'_>, priority: u8, text: String, color: Color| {
+        items.push((priority, text, color));
     };
     if let Some((b, s)) = ship {
         let fuel = s.fuel.round() as i32;
@@ -173,7 +205,7 @@ fn draw_hud(w: &World, ship: Option<(RigidBody, Ship)>, size: Size, origin: Vec2
         } else {
             Color::rgb(60, 220, 220)
         };
-        put(&mut l, format!("FUEL {bar} {fuel:3}"), fuel_color);
+        put(&mut l, 1, format!("FUEL {bar} {fuel:3}"), fuel_color);
         let speed = b.vel.length();
         let speed_color = if speed < tuning::CRASH_SPEED * 0.8 {
             Color::GREEN
@@ -182,31 +214,39 @@ fn draw_hud(w: &World, ship: Option<(RigidBody, Ship)>, size: Size, origin: Vec2
         } else {
             Color::RED
         };
-        put(&mut l, format!("SPD {speed:4.1}"), speed_color);
+        put(&mut l, 2, format!("SPD {speed:4.1}"), speed_color);
         let tilt = b.heading().to_degrees();
         let tilt_color = if tilt.abs() < tuning::LAND_TILT.to_degrees() {
             Color::GREEN
         } else {
             Color::YELLOW
         };
-        put(&mut l, format!("TILT {tilt:+3.0}°"), tilt_color);
+        put(&mut l, 5, format!("TILT {tilt:+3.0}°"), tilt_color);
     }
     if let Some((_, s)) = ship {
         let rack: String = (0..crate::charges::MAX_CHARGES)
             .map(|i| if i < s.charges { '◆' } else { '◇' })
             .collect();
-        put(&mut l, rack, CRACKED);
+        put(&mut l, 6, rack, CRACKED);
     }
     let rescue = *w.resource::<Rescue>();
     let aboard = ship.map_or(0, |(_, s)| s.passengers);
     put(
         &mut l,
+        3,
         format!("MINERS {}/{}▲{aboard}", rescue.rescued, rescue.total),
         MINER,
     );
-    put(&mut l, "♥".repeat(session.lives as usize), Color::RED);
-    put(&mut l, format!("C{}", level.number), Color::GREY);
-    put(&mut l, format!("SCORE {}", session.score), Color::WHITE);
+    put(&mut l, 4, "♥".repeat(session.lives as usize), Color::RED);
+    put(&mut l, 7, format!("C{}", level.number), Color::GREY);
+    put(&mut l, 0, format!("SCORE {}", session.score), Color::WHITE);
+    for (x, text, color) in hud_layout(&items, i32::from(size.w)) {
+        l.text(
+            Point::new(x, 0),
+            text,
+            Style::fg(color).on(Color::rgb(20, 20, 28)),
+        );
+    }
 
     let toast = w.resource::<Toast>();
     if toast.timer > 0.0 {

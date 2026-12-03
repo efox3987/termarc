@@ -172,3 +172,75 @@ fn hud_shows_the_rack() {
     assert!(top.contains("◆◆◆◆◇◇"), "{top}");
     assert!(top.contains("SCORE"), "the HUD fits in 80 columns: {top}");
 }
+
+#[test]
+fn one_charge_shatters_a_whole_plug() {
+    let mut g = Game::new();
+    // a plug of cracked rock standing on the floor between the fuel pad and the pillar
+    let plug = cavefall::level::Plug {
+        center: Vec2::new(125.0, 72.0),
+        radius: 9.0,
+    };
+    {
+        let w = g.app.world();
+        let mut t = w.resource_mut::<Terrain>();
+        for y in 60..85 {
+            for x in 112..140 {
+                if plug.contains(Point::new(x, y)) {
+                    t.set(Point::new(x, y), true);
+                }
+            }
+        }
+        drop(t);
+        w.resource_mut::<cavefall::level::Level>().plugs.push(plug);
+    }
+    g.frames(1);
+    let before = rock(&g);
+    charges::detonate(g.app.world_mut(), Vec2::new(125.0 - 9.0, 68.0)); // its left edge
+    g.frames(1);
+    let t = g.app.world().resource::<Terrain>();
+    assert!(
+        !t.is_solid_at(Vec2::new(125.0, 66.0)) && !t.is_solid_at(Vec2::new(131.0, 72.0)),
+        "the far side is gone too"
+    );
+    assert!(
+        before - rock(&g) > 150,
+        "the whole plug: {} tiles",
+        before - rock(&g)
+    );
+    assert!(
+        g.app
+            .world()
+            .resource::<cavefall::level::Level>()
+            .plugs
+            .is_empty()
+    );
+    assert_eq!(
+        g.app.world().query::<&Rubble>().iter().count(),
+        0,
+        "it turns to dust, not rubble"
+    );
+    assert_eq!(
+        g.app.world().resource::<Toast>().text,
+        "the cracked rock shatters!"
+    );
+}
+
+#[test]
+fn a_late_blast_cannot_undo_a_cleared_cave() {
+    let mut g = Game::new();
+    g.land_on(common::TARGET);
+    assert_eq!(g.state(), GameState::LevelComplete);
+    let score = g.session().score;
+    // a charge fired just before touchdown goes off right by the landed ship
+    let at = g.ship().unwrap().0.pos + Vec2::new(3.0, 0.0);
+    charges::detonate(g.app.world_mut(), at);
+    g.seconds(3.0);
+    assert_eq!(g.state(), GameState::LevelComplete);
+    assert!(
+        g.ship().is_some(),
+        "the ship survives: the cave is already won"
+    );
+    assert_eq!(g.session().last_crash, None);
+    assert_eq!(g.session().score, score);
+}

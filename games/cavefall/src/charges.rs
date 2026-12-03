@@ -108,6 +108,7 @@ pub fn update(w: &mut World) {
 }
 
 /// A blast at `at`: carve rock, drop what's unsupported, push bodies, and hurt anything close.
+/// A blast that reaches a plug of cracked rock shatters the whole plug to dust.
 pub fn detonate(w: &mut World, at: Vec2) {
     let carved = blast(w, at, BLAST_RADIUS, BLAST_PUSH).carved;
     let fx = w.resource::<Effects>().clone();
@@ -123,6 +124,7 @@ pub fn detonate(w: &mut World, at: Vec2) {
             );
         }
     }
+    shatter_plugs(w, at);
     // miners caught in the blast
     let level = w.resource::<crate::level::Level>().clone();
     let doomed: Vec<Entity> = w
@@ -143,6 +145,38 @@ pub fn detonate(w: &mut World, at: Vec2) {
     {
         destroy_ship(w, e, CrashCause::OwnBlast, 0.0);
     }
+}
+
+/// Shatter every plug the blast at `at` reached: all its rock turns to dust at once (no rubble
+/// from the plug itself, so it can't fall and seal another tunnel), and it stops being a plug.
+fn shatter_plugs(w: &mut World, at: Vec2) {
+    let hit: Vec<crate::level::Plug> = {
+        let mut level = w.resource_mut::<crate::level::Level>();
+        let (hit, kept) = level
+            .plugs
+            .iter()
+            .partition(|p| p.center.distance(at) <= p.radius + BLAST_RADIUS);
+        level.plugs = kept;
+        hit
+    };
+    if hit.is_empty() {
+        return;
+    }
+    let fx = w.resource::<Effects>().clone();
+    for plug in hit {
+        // no push: the charge's own blast already shoved things; this is the rock crumbling
+        let carved = blast(w, plug.center, plug.radius, 0.0).carved;
+        let mut p = w.resource_mut::<Particles>();
+        for tile in carved.iter().step_by(3) {
+            p.burst(
+                &fx.debris,
+                1,
+                Vec2::from(*tile) + Vec2::new(0.5, 0.5),
+                Vec2::ZERO,
+            );
+        }
+    }
+    w.resource_mut::<Toast>().show("the cracked rock shatters!");
 }
 
 /// Where a miner's body is (dots).
@@ -172,7 +206,7 @@ pub fn crush_miners(w: &mut World) {
     let rubble: Vec<(Vec2, f32, f32)> = w
         .query::<(&RigidBody, &Collider, &Rubble)>()
         .iter()
-        .map(|(b, c, _)| (b.pos, c.circles[0].radius, b.vel.length()))
+        .filter_map(|(b, c, _)| Some((b.pos, c.circles.first()?.radius, b.vel.length())))
         .collect();
     let doomed: Vec<Entity> = {
         let t = w.resource::<Terrain>();

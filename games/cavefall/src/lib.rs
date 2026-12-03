@@ -471,8 +471,12 @@ fn referee(w: &mut World) {
     *w.get_mut::<Ship>(ship_e).expect("ship") = ship;
 }
 
-/// Blow up the ship: passengers are lost, the respawn countdown starts.
+/// Blow up the ship: passengers are lost, the respawn countdown starts. Only while flying: once
+/// the cave is cleared (a charge can still go off after touchdown), the ship is safe.
 pub fn destroy_ship(w: &mut World, ship_e: Entity, cause: CrashCause, speed: f32) {
+    if *w.resource::<State<GameState>>().get() != GameState::Playing {
+        return;
+    }
     let Some(body) = w.get::<RigidBody>(ship_e).map(|b| *b) else {
         return;
     };

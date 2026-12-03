@@ -139,8 +139,12 @@ The ship also carries 6 mining charges (`charges` module, `f` to fire, re-armed 
 they detonate on rock or after a 2 s fuse, carving a crater with the engine's `blast` and letting
 `DestructionPlugin` drop whatever lost its support. Caves seal the tunnel to the base with plugs
 of cracked rock (drawn red-brown; generation adds plugs until the base is really cut off, and the
-level proptest checks every pad is reachable once they're blasted). Blasts kill miners within
-10 dots and destroy a ship within 8; falling rubble crushes miners and ships below.
+level proptest checks every pad is reachable once they're blasted). Any charge that reaches a
+plug shatters all of it to dust (no rubble), and generation rejects plugs that hold up more than
+40 tiles of rock, so opening a plug can't bring the roof down onto another tunnel; the
+`playthrough` test blasts and clears real generated caves to check exactly that. Blasts kill miners within
+10 dots and destroy a ship within 8 (only while flying: a late blast can't undo a cleared cave);
+falling rubble crushes miners and ships below.
 Progression (`progress` module): `Difficulty::for_cave(n)` drives generation and flight. Cave 1
 has one rescue pad and no plugs; deeper caves get a second rescue pad, more miners per pad, more
 plugs and a faster fuel burn (capped at 1.8×). Clearing a cave adds a tally (landing, fuel left,

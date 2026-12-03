@@ -1,8 +1,8 @@
 # termarc
 
 A small entity-component-system game engine in Rust whose **renderer is a pluggable backend**.
-It ships with a terminal backend (crossterm) and a headless backend for tests, plus **Delve**,
-a complete roguelike built on the engine.
+It ships with a terminal backend (crossterm) and a headless backend for tests, plus two complete
+games built on the engine: **Delve**, a roguelike, and **Cavefall**, a physics lander.
 
 ```sh
 cargo run -p delve --release -- --seed 42     # play Delve (add --record run.replay; later --replay run.replay --speed 4)
@@ -16,6 +16,14 @@ cargo run -p termarc --example flight          # fly, land and blast rock in a d
 cargo run -p termarc --example flight -- --record run.replay   # ...and replay it with --replay run.replay --speed 2
 ./scripts/ci.sh                                # the full quality gate
 ```
+
+**Cavefall controls:** `w`/`↑` thrust, `a` `d`/`←` `→` rotate, `space` latch the engine, `f` fire
+a mining charge, `p`/`Esc` pause, `q` quit. Land gently on yellow pads to pick up miners (3 seats),
+refuel and re-arm on any pad, shatter red-brown cracked rock with a charge, and deliver everyone
+to the magenta base. Flags: `--seed N`, `--scores FILE` (default `~/.local/share/cavefall/scores`),
+`--record FILE`, `--replay FILE --speed X`. Held keys are smoothest in terminals with the kitty
+keyboard protocol (kitty, WezTerm, foot, Ghostty, recent iTerm2); elsewhere they fall back to key
+repeat, and `TERMARC_KEYBOARD=legacy` forces that.
 
 | Crate | What it is |
 |---|---|
