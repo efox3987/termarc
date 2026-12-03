@@ -21,7 +21,8 @@ use std::collections::BTreeMap;
 use termarc_core::{Point, Rect, Vec2};
 use termarc_ecs::{Entity, World};
 
-use crate::collider::{Circle, Collider, Terrain, circle_tile, layers};
+use crate::collider::{Circle, Collider, circle_tile, layers};
+use crate::terrain::Terrain;
 use crate::{PhysicsSettings, PhysicsStats, RigidBody};
 
 /// Allowed overlap before position correction kicks in.
@@ -106,6 +107,7 @@ struct Slot {
     has_collider: bool,
     restitution: f32,
     friction: f32,
+    rolling: f32,
     layers: u32,
     mask: u32,
     bounding: f32,
@@ -161,8 +163,11 @@ struct Constraint {
     vn_pre: f32,
     mu: f32,
     e: f32,
+    /// Rolling resistance × radius.
+    roll: f32,
     jn: f32,
     jt: f32,
+    jr: f32,
     point: Vec2,
 }
 
@@ -184,20 +189,21 @@ pub(crate) fn simulate(world: &mut World, dt: f32) {
         .iter()
     {
         let start = circles.len();
-        let (has, e, mu, lay, mask, bound, minr) = match collider {
+        let (has, e, mu, roll, lay, mask, bound, minr) = match collider {
             Some(c) => {
                 circles.extend_from_slice(&c.circles);
                 (
                     true,
                     c.restitution,
                     c.friction,
+                    c.rolling,
                     c.layers,
                     c.mask,
                     c.bounding_radius(),
                     c.min_radius(),
                 )
             }
-            None => (false, 0.0, 0.0, 0, 0, 0.0, f32::INFINITY),
+            None => (false, 0.0, 0.0, 0.0, 0, 0, 0.0, f32::INFINITY),
         };
         slots.push(Slot {
             entity,
@@ -206,6 +212,7 @@ pub(crate) fn simulate(world: &mut World, dt: f32) {
             has_collider: has,
             restitution: e,
             friction: mu,
+            rolling: roll,
             layers: lay,
             mask,
             bounding: bound,
@@ -217,19 +224,26 @@ pub(crate) fn simulate(world: &mut World, dt: f32) {
         slots.sort_by_key(key);
     }
 
-    let terrain_guard = world.get_resource::<Terrain>();
-    let terrain = terrain_guard.as_deref();
-    // terrain edits can remove a sleeper's support
-    {
-        let mut stats = world.resource_mut::<PhysicsStats>();
-        let rev = terrain.map(Terrain::revision);
-        if rev != stats.terrain_revision {
-            stats.terrain_revision = rev;
-            for s in &mut slots {
+    // terrain edits can remove a sleeper's support: wake bodies near the changed area
+    let dirty = world
+        .get_resource_mut::<Terrain>()
+        .and_then(|mut t| t.take_dirty());
+    if let Some(d) = dirty {
+        for s in &mut slots {
+            let reach = s.bounding + 2.0;
+            let around = Rect::new(
+                (s.body.pos.x - reach).floor() as i32,
+                (s.body.pos.y - reach).floor() as i32,
+                (2.0 * reach).ceil() as i32 + 1,
+                (2.0 * reach).ceil() as i32 + 1,
+            );
+            if s.body.is_sleeping() && around.intersects(&d) {
                 s.body.wake();
             }
         }
     }
+    let terrain_guard = world.get_resource::<Terrain>();
+    let terrain = terrain_guard.as_deref();
 
     // sub-steps: keep per-sub-step motion under half the body's smallest radius
     let mut n = 1u32;
@@ -254,12 +268,13 @@ pub(crate) fn simulate(world: &mut World, dt: f32) {
                 .integrate_velocity(h, settings.gravity, settings.max_speed);
         }
         let candidates = gather(&mut slots, &circles, terrain, h, &settings);
-        let mut cons = build(&slots, terrain, candidates);
+        let mut cons = build(&slots, &circles, terrain, candidates);
         contact_count = cons.len();
         for _ in 0..settings.iterations.max(1) {
             for c in &mut cons {
                 solve_normal(&mut slots, c, h);
                 solve_friction(&mut slots, c);
+                solve_rolling(&mut slots, c);
             }
         }
         for c in &mut cons {
@@ -459,13 +474,20 @@ fn gather(
     out
 }
 
-fn build(slots: &[Slot], terrain: Option<&Terrain>, candidates: Vec<Candidate>) -> Vec<Constraint> {
+fn build(
+    slots: &[Slot],
+    circles: &[Circle],
+    terrain: Option<&Terrain>,
+    candidates: Vec<Candidate>,
+) -> Vec<Constraint> {
     let mut out = Vec::with_capacity(candidates.len());
     for c in candidates {
         let sa = &slots[c.a];
         let (ima, iia) = sa.inv();
+        let mut roll = sa.rolling * circles[c.circle_a].radius;
         let (b, imb, iib, rb, mu, e) = match c.other {
-            Other::Body { slot, .. } => {
+            Other::Body { slot, circle } => {
+                roll = roll.max(slots[slot].rolling * circles[circle].radius);
                 let sb = &slots[slot];
                 let (imb, iib) = sb.inv();
                 (
@@ -511,8 +533,10 @@ fn build(slots: &[Slot], terrain: Option<&Terrain>, candidates: Vec<Candidate>) 
             vn_pre: 0.0,
             mu,
             e,
+            roll,
             jn: 0.0,
             jt: 0.0,
+            jr: 0.0,
             point: c.point,
         };
         con.vn_pre = relative_velocity(slots, &con).dot(n);
@@ -569,6 +593,30 @@ fn solve_friction(slots: &mut [Slot], c: &mut Constraint) {
     let dj = new - c.jt;
     c.jt = new;
     apply(slots, c, t * dj);
+}
+
+fn solve_rolling(slots: &mut [Slot], c: &mut Constraint) {
+    if c.jn <= 0.0 || c.roll <= 0.0 {
+        return;
+    }
+    let (_, iia) = slots[c.a].inv();
+    let (iib, wb) = match c.b {
+        Some(b) => (slots[b].inv().1, slots[b].body.ang_vel),
+        None => (0.0, 0.0),
+    };
+    let k = iia + iib;
+    if k == 0.0 {
+        return;
+    }
+    let rel = wb - slots[c.a].body.ang_vel;
+    let max = c.roll * c.jn;
+    let new = (c.jr - rel / k).clamp(-max, max);
+    let dj = new - c.jr;
+    c.jr = new;
+    slots[c.a].body.ang_vel -= dj * iia;
+    if let Some(b) = c.b {
+        slots[b].body.ang_vel += dj * iib;
+    }
 }
 
 fn solve_restitution(slots: &mut [Slot], c: &mut Constraint, threshold: f32) {

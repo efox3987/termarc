@@ -1,6 +1,7 @@
-//! Flight sandbox (Cavefall phases 0–3): a rigid-body ship drawn in Braille, flown with held
-//! keys through a cave, landing on the pad. Thrust: w / Up. Rotate: a d / Left Right. Space
-//! toggles thrust on terminals without key-release reporting. Esc quits.
+//! Flight sandbox (Cavefall phases 0–4): a rigid-body ship drawn in Braille, flown with held
+//! keys through a destructible cave, landing on the pad. Thrust: w / Up. Rotate: a d /
+//! Left Right. f fires a mining charge along the nose (it blasts the first rock it hits). Space toggles thrust on terminals without
+//! key-release reporting. Esc quits.
 //! Run: `cargo run -p termarc --example flight`
 #![allow(missing_docs)]
 
@@ -12,6 +13,7 @@ enum Ship {
     Left,
     Right,
     ToggleThrust,
+    Blast,
 }
 
 struct Player;
@@ -40,12 +42,14 @@ fn main() -> termarc::Result<()> {
         .with(KeyCode::Left, Ship::Left)
         .with('d', Ship::Right)
         .with(KeyCode::Right, Ship::Right)
-        .with(' ', Ship::ToggleThrust);
+        .with(' ', Ship::ToggleThrust)
+        .with('f', Ship::Blast);
     App::new()
         .with_backend(TerminalBackend::new()?)
         .loop_mode(LoopMode::Continuous { fps: 60 })
         .with_plugin(DefaultPlugins)
         .with_plugin(PhysicsPlugin::default())
+        .with_plugin(DestructionPlugin::default())
         .with_actions(actions)
         .with_resource(Controls::default())
         .with_system(Stage::Startup, |w: &mut World| {
@@ -84,6 +88,20 @@ fn main() -> termarc::Result<()> {
                 c.thrust_latched = !c.thrust_latched;
             }
             c.thrusting = c.thrust_latched || acts.held(Ship::Thrust);
+            let fire = acts.just_triggered(Ship::Blast);
+            drop((acts, c));
+            if fire {
+                let b = *w.query::<&RigidBody>().with::<Player>().single().expect("ship");
+                // a mining charge: travels along the nose until it hits rock
+                let dir = b.dir_to_world(Vec2::new(0.0, -1.0));
+                let start = b.to_world(Vec2::new(0.0, -7.0));
+                let hit = (0..160)
+                    .map(|i| start + dir * (i as f32 * 0.5))
+                    .find(|p| w.resource::<Terrain>().is_solid_at(*p));
+                if let Some(at) = hit {
+                    blast(w, at, 5.0, 40.0);
+                }
+            }
         })
         .with_system(
             Stage::FixedUpdate,
@@ -133,6 +151,12 @@ fn main() -> termarc::Result<()> {
                     }
                 }
             }
+            for (b, r) in w.query::<(&RigidBody, &Rubble)>().iter() {
+                let (pos, angle) = b.interpolated(alpha);
+                for t in r.world_tiles(pos, angle) {
+                    c.set(t.floor_point(), Color::rgb(180, 150, 110));
+                }
+            }
             let landed = w
                 .query::<Entity>()
                 .with::<Player>()
@@ -153,7 +177,7 @@ fn main() -> termarc::Result<()> {
             c.draw(&mut frame.layer(0), Point::ZERO);
             let speed = body.vel.length();
             let hud = format!(
-                " speed {speed:5.1}  heading {:4.0}°  thrust {}  {}  last impact {impact:5.1}  input {:?}  [w/↑ thrust · a d rotate · space toggle · esc]",
+                " speed {speed:5.1}  heading {:4.0}°  thrust {}  {}  last impact {impact:5.1}  input {:?}  [w/↑ thrust · a d rotate · f blast · space toggle · esc]",
                 body.heading().to_degrees(),
                 if thrusting { "ON " } else { "off" },
                 if landed { "LANDED" } else { "flying" },
@@ -189,6 +213,6 @@ fn cave(w: i32, h: i32) -> Terrain {
     }
     t.fill(Rect::new(0, 0, 3, h), true);
     t.fill(Rect::new(w - 3, 0, 3, h), true);
-    t.fill(Rect::new(w / 4, h / 3, 5, h / 3), true);
+    t.fill(Rect::new(w / 4, 0, 5, h / 2), true); // a stalactite to shoot down
     t
 }

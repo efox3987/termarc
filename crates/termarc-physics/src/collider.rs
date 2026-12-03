@@ -1,6 +1,8 @@
 //! Collision shapes and the solid-tile terrain.
 
-use termarc_core::{Point, Rect, Vec2};
+use termarc_core::{Point, Vec2};
+
+use crate::terrain::Terrain;
 
 /// Collision layer bits. A pair collides when each one's mask includes the other's layers.
 pub mod layers {
@@ -42,6 +44,10 @@ pub struct Collider {
     pub restitution: f32,
     /// Coulomb friction coefficient (a contact uses the geometric mean of the two).
     pub friction: f32,
+    /// Rolling resistance (a contact uses the larger of the two): opposes spinning while
+    /// touching, up to `rolling × normal force × radius`. 0 for balls; rubble uses ~0.5 so
+    /// round collision shapes stop like the lumpy rocks they stand for.
+    pub rolling: f32,
     /// Layers this collider is on.
     pub layers: u32,
     /// Layers it collides with.
@@ -61,6 +67,7 @@ impl Collider {
             circles,
             restitution: 0.2,
             friction: 0.5,
+            rolling: 0.0,
             layers: layers::DEFAULT,
             mask: layers::ALL,
         }
@@ -75,6 +82,12 @@ impl Collider {
     /// Builder: friction (≥ 0).
     pub fn with_friction(mut self, mu: f32) -> Self {
         self.friction = mu.max(0.0);
+        self
+    }
+
+    /// Builder: rolling resistance (≥ 0).
+    pub fn with_rolling_resistance(mut self, rolling: f32) -> Self {
+        self.rolling = rolling.max(0.0);
         self
     }
 
@@ -104,92 +117,6 @@ impl Collider {
             .iter()
             .map(|c| c.radius)
             .fold(f32::INFINITY, f32::min)
-    }
-}
-
-/// Solid/empty unit tiles: tile `(x, y)` covers `[x, x+1) × [y, y+1)` in world units.
-/// Outside the bounds everything is empty. Insert it as a resource to collide bodies with it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Terrain {
-    width: i32,
-    height: i32,
-    solid: Vec<bool>,
-    /// Friction of rock.
-    pub friction: f32,
-    /// Restitution of rock.
-    pub restitution: f32,
-    revision: u64,
-}
-
-impl Terrain {
-    /// An all-empty terrain.
-    pub fn new(width: i32, height: i32) -> Self {
-        assert!(
-            width >= 0 && height >= 0,
-            "terrain size must be non-negative"
-        );
-        Terrain {
-            width,
-            height,
-            solid: vec![false; (width * height) as usize],
-            friction: 1.0,
-            restitution: 0.0,
-            revision: 0,
-        }
-    }
-
-    /// Width in tiles.
-    pub fn width(&self) -> i32 {
-        self.width
-    }
-
-    /// Height in tiles.
-    pub fn height(&self) -> i32 {
-        self.height
-    }
-
-    fn index(&self, p: Point) -> Option<usize> {
-        (p.x >= 0 && p.y >= 0 && p.x < self.width && p.y < self.height)
-            .then(|| (p.y * self.width + p.x) as usize)
-    }
-
-    /// Whether tile `p` is solid.
-    pub fn is_solid(&self, p: Point) -> bool {
-        self.index(p).is_some_and(|i| self.solid[i])
-    }
-
-    /// Whether the world-space point lies in rock.
-    pub fn is_solid_at(&self, v: Vec2) -> bool {
-        self.is_solid(v.floor_point())
-    }
-
-    /// Set one tile (out-of-bounds writes are ignored). Returns whether it changed.
-    pub fn set(&mut self, p: Point, solid: bool) -> bool {
-        match self.index(p) {
-            Some(i) if self.solid[i] != solid => {
-                self.solid[i] = solid;
-                self.revision += 1;
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Set every tile in `rect`.
-    pub fn fill(&mut self, rect: Rect, solid: bool) {
-        for p in rect.points() {
-            self.set(p, solid);
-        }
-    }
-
-    /// Increases whenever a tile changes; the solver wakes sleeping bodies when it does.
-    pub fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    /// Number of solid tiles.
-    pub fn solid_count(&self) -> usize {
-        self.solid.iter().filter(|s| **s).count()
     }
 }
 
@@ -253,19 +180,7 @@ pub(crate) fn circle_tile(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn terrain_basics() {
-        let mut t = Terrain::new(4, 3);
-        assert!(!t.is_solid(Point::new(1, 1)));
-        assert!(t.set(Point::new(1, 1), true));
-        assert!(!t.set(Point::new(1, 1), true), "no change");
-        assert_eq!(t.revision(), 1);
-        assert!(t.is_solid_at(Vec2::new(1.9, 1.01)));
-        assert!(!t.is_solid(Point::new(-1, 0)) && !t.set(Point::new(9, 9), true));
-        t.fill(Rect::new(0, 2, 4, 1), true);
-        assert_eq!(t.solid_count(), 5);
-    }
+    use termarc_core::Rect;
 
     #[test]
     fn faces_corners_and_internal_seams() {

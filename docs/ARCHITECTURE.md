@@ -77,6 +77,17 @@ Speculative contacts let gaps close but never past contact, so nothing tunnels t
 terrain edit wake them. Hits above `event_speed` become `CollisionEvent`s; `Contacts` lists
 everything touching. Everything iterates in entity order, so runs are bit-identical.
 
+**Destructible terrain** (`DestructionPlugin`). Tiles are empty, rock or bedrock. Rock stays
+put while it is 4-connected to an anchor (bedrock, or any solid tile on the map border).
+`blast` carves a circle and pushes nearby bodies; the detach system (before `PHYSICS`) runs a
+support flood fill after any removal and turns each floating region into `Rubble` bodies:
+grid-aligned 3×3 pieces, each a circle sized to fit its own box (so pieces start apart) with
+rolling resistance so round shapes stop like rock. The settle system (after `PHYSICS`)
+plans sleeping pieces' tiles on a scratch copy of the terrain (nearest free cell, then drop),
+writes back only pieces that end up attached to supported rock (pieces resting only on bodies
+stay asleep as bodies), and never fills cells under another collider. Terrain edits mark a
+dirty area; only sleepers near it wake.
+
 Bodies keep their previous pose so drawing uses `interpolated(Time::alpha)`. Units in Cavefall:
 Braille dots and seconds.
 

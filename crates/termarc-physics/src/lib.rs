@@ -5,7 +5,8 @@
 //! plugin integrates bodies with semi-implicit Euler and resolves contacts (see the
 //! `solver` module docs), so motion is independent of the frame rate and deterministic for
 //! the same inputs. Hits are reported as [`CollisionEvent`]s; [`Contacts`] lists what is
-//! touching. Systems that apply
+//! touching. [`DestructionPlugin`] makes the terrain destructible: rock that loses its
+//! support falls as [`Rubble`] and settles back into the terrain when it comes to rest. Systems that apply
 //! forces should run in `FixedUpdate` *before* [`PHYSICS`]; drawing uses
 //! [`RigidBody::interpolated`] with `Time::alpha` to stay smooth between steps.
 //!
@@ -28,11 +29,18 @@
 
 mod body;
 mod collider;
+mod destruct;
 mod solver;
+mod terrain;
 
 pub use body::{BodyKind, RigidBody, inertia};
-pub use collider::{Circle, Collider, Terrain, layers};
+pub use collider::{Circle, Collider, layers};
+pub use destruct::{
+    Blast, DETACH, DestructionPlugin, DestructionSettings, DestructionStats, Rubble, SETTLE, blast,
+    detach_system, install_destruction, settle_system, spawn_rubble,
+};
 pub use solver::{CollisionEvent, Contacts};
+pub use terrain::{Chunk, Piece, Terrain, Tile};
 
 use termarc_core::Vec2;
 use termarc_ecs::World;
@@ -95,8 +103,6 @@ pub struct PhysicsStats {
     pub substeps: u32,
     /// Contact constraints in the last sub-step.
     pub contacts: usize,
-    /// Terrain revision seen by the last step.
-    pub terrain_revision: Option<u64>,
 }
 
 /// Registers [`PhysicsSettings`], [`PhysicsStats`] and the integration system.

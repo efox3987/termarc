@@ -80,5 +80,28 @@ fn bench(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, bench);
+fn bench_destruction(c: &mut Criterion) {
+    let mut t = Terrain::new(240, 160);
+    t.fill(Rect::new(0, 0, 240, 160), true);
+    let mut rng = Rng::seed_from_u64(2);
+    for _ in 0..60 {
+        t.carve_circle(
+            Vec2::new(rng.range(5, 235) as f32, rng.range(5, 155) as f32),
+            9.0,
+        );
+    }
+    t.detach_floating();
+    c.bench_function("blast + support check on a 240x160 cave", |b| {
+        b.iter_batched(
+            || t.clone(),
+            |mut t| {
+                t.carve_circle(Vec2::new(120.0, 80.0), 6.0);
+                t.detach_floating()
+            },
+            criterion::BatchSize::LargeInput,
+        )
+    });
+}
+
+criterion_group!(benches, bench, bench_destruction);
 criterion_main!(benches);
