@@ -143,7 +143,9 @@ impl Plugin for ParticlePlugin {
                 let dt = w
                     .get_resource::<Time>()
                     .map_or(1.0 / 60.0, |t| t.fixed_delta.as_secs_f32());
-                emit(w, dt);
+                if w.resource::<Particles>().running {
+                    emit(w, dt);
+                }
                 updater(w, dt);
             })
             .label(PARTICLES),

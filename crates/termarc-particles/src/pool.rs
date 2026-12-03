@@ -161,6 +161,8 @@ pub struct Particles {
     pub dropped: u64,
     /// Particles spawned so far.
     pub spawned: u64,
+    /// Set false to freeze every particle (pause menus); [`Particles::update`] does nothing.
+    pub running: bool,
 }
 
 impl Particles {
@@ -175,6 +177,7 @@ impl Particles {
             gravity: Vec2::new(0.0, 40.0),
             dropped: 0,
             spawned: 0,
+            running: true,
         }
     }
 
@@ -259,6 +262,13 @@ impl Particles {
     /// Advance every particle by `dt`; `solid` reports blocked cells for colliding particles.
     /// Dead particles are removed (order is not preserved).
     pub fn update(&mut self, dt: f32, solid: impl Fn(Point) -> bool) {
+        if !self.running {
+            // keep interpolation still while frozen
+            for p in &mut self.live {
+                p.prev = p.pos;
+            }
+            return;
+        }
         let g = self.gravity;
         let mut i = 0;
         while i < self.live.len() {
@@ -456,6 +466,21 @@ mod tests {
             p.iter().any(|q| q.pos.x > 10.0),
             "pass-through ignores walls"
         );
+    }
+
+    #[test]
+    fn paused_pool_freezes() {
+        let (mut p, r) = pool();
+        one(&mut p, Vec2::ZERO, Vec2::new(60.0, 0.0), r, OnHit::Pass);
+        p.update(DT, |_| false);
+        p.running = false;
+        let before = *p.iter().next().unwrap();
+        for _ in 0..100 {
+            p.update(DT, |_| false);
+        }
+        let after = *p.iter().next().unwrap();
+        assert_eq!((after.pos, after.age), (before.pos, before.age));
+        assert_eq!(after.prev, after.pos, "no interpolation smear while paused");
     }
 
     #[test]

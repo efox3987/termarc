@@ -6,6 +6,7 @@ a complete roguelike built on the engine.
 
 ```sh
 cargo run -p delve --release -- --seed 42     # play Delve (add --record run.replay; later --replay run.replay --speed 4)
+cargo run -p cavefall --release               # play Cavefall: fly a lander through procedural caves
 cargo run -p termarc --example walker          # turn-based FOV demo
 cargo run -p termarc --example bouncing        # realtime fixed-timestep demo
 cargo run -p termarc-term --example term_smoke # terminal backend smoke test
@@ -29,6 +30,7 @@ cargo run -p termarc --example flight -- --record run.replay   # ...and replay i
 | `termarc-grid` | Grid, symmetric shadowcasting FOV, A*, Dijkstra maps, Bresenham, map generators, energy scheduler |
 | `termarc` | Facade crate + `prelude` |
 | `games/delve` | The sample roguelike |
+| `games/cavefall` | Cave-flying lander game: physics, destructible terrain, particles, replays |
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
 

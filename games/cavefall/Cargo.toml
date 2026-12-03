@@ -1,0 +1,17 @@
+[package]
+name = "cavefall"
+description = "Cavefall: a cave-flying lander game built on termarc's physics, destruction and particles."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+termarc = { path = "../../crates/termarc" }
+
+[dev-dependencies]
+proptest.workspace = true
+vt100 = "0.18"
+
+[lints]
+workspace = true

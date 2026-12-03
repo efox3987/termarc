@@ -121,6 +121,20 @@ first frame that differs. `record_to` also saves from `Drop`, so a session that 
 its recording behind for reproducing the bug. Requirements for exact replays: seeded RNGs, no
 wall-clock reads in systems, iteration in deterministic order (all termarc crates comply).
 
+## Cavefall (`games/cavefall`)
+
+A lander game exercising physics, destruction, particles and replay. Levels are 320×192 dots:
+a coarse cellular-automaton cave, A* routes linking the start, fuel and target pads (never
+through a pad's footprint), upscaled with noisy smoothed edges, a 9-dot-radius corridor
+carved along the routes, pad chambers with flat bedrock pads, and a bedrock frame; a proptest
+checks over thousands of seeds that every level is flyable (a clearance flood fill from the
+start reaches every pad). The ship is a compound collider (hull + two feet); `ship::judge`
+turns each fixed step's collision events and contacts into flying / landed (once per
+touchdown, on a pad or bare rock) / crashed (hard landing, hull strike, tipping over, rubble).
+All gameplay runs in `FixedUpdate`, so sessions replay exactly (`--record` / `--replay`).
+The camera scrolls in whole-cell steps outside a dead zone; a random-pilot session averages
+~0.3 KB per frame of terminal output.
+
 ## State machine
 
 `State<S>` is a stack. `NextState` queues `set`, `push`, `pop`, `pop_to_bottom`, `reset`; transitions run
