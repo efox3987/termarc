@@ -1,0 +1,44 @@
+# termarc
+
+A small entity-component-system game engine in Rust whose **renderer is a pluggable backend**.
+It ships with a terminal backend (crossterm) and a headless backend for tests, plus **Delve**,
+a complete roguelike built on the engine.
+
+```sh
+cargo run -p delve --release -- --seed 42     # play Delve
+cargo run -p termarc --example walker          # turn-based FOV demo
+cargo run -p termarc --example bouncing        # realtime fixed-timestep demo
+cargo run -p termarc-term --example term_smoke # terminal backend smoke test
+./scripts/ci.sh                                # the full quality gate
+```
+
+| Crate | What it is |
+|---|---|
+| `termarc-core` | Geometry, colors, glyphs, deterministic PCG32 RNG, errors |
+| `termarc-ecs` | Sparse-set ECS: generational entities, queries, resources, commands, events |
+| `termarc-input` | Backend-agnostic input events and key-chord parsing |
+| `termarc-render` | Frames, layers, draw commands, rasteriser, camera, UI widgets, backend traits, headless backend |
+| `termarc-term` | Terminal backend: diffed double buffer, color downsampling, input translation, panic-safe restore |
+| `termarc-engine` | App builder, plugins, staged scheduler, fixed/reactive main loop, time, actions, state stack |
+| `termarc-grid` | Grid, symmetric shadowcasting FOV, A*, Dijkstra maps, Bresenham, map generators, energy scheduler |
+| `termarc` | Facade crate + `prelude` |
+| `games/delve` | The sample roguelike |
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
+
+## Quality gate (`scripts/ci.sh`)
+
+`cargo fmt --check` · `clippy -D warnings` · ~200 tests (unit, property, model-based, snapshot,
+compile-fail, emulator round-trip, replay) · 100k-frame soak · rustdoc with `-D warnings` ·
+crossterm-isolation check (only `termarc-term` may depend on it) · Miri over the ECS.
+
+## Manual playtest checklist
+
+- [ ] Menu → `n` starts a game; `?` shows help; `Q`/ctrl+c quits and the shell is intact
+- [ ] Walk with `hjklyubn`/arrows/numpad; walls block; FOV reveals, memory is dimmed
+- [ ] Bump-attack a monster; message log reports damage; kills give XP and corpses
+- [ ] `g` picks up; `i` uses/equips; `d` drops; fireball/confusion enter targeting (Enter/Esc)
+- [ ] `>` on stairs descends; depth 5 has the amulet; picking it up shows Victory
+- [ ] Resize the terminal mid-game: layout adapts, no garbage left on screen
+- [ ] `COLORTERM= TERM=xterm cargo run -p delve` (16 colors) still readable
+- [ ] `cargo run -p delve -- --debug-panic`, press `n`: the panic message prints on a restored terminal

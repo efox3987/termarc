@@ -1,0 +1,31 @@
+//! The backend-agnostic rendering front-end.
+//!
+//! Game code never talks to a terminal (or window). Each frame it records [`DrawCmd`]s into
+//! z-ordered [`Layer`]s of a [`Frame`]. A [`RenderBackend`] then presents the frame however it
+//! likes — usually by rasterising it into a [`CellBuffer`] with the shared rasteriser here.
+//!
+//! ```
+//! use termarc_render::*;
+//! use termarc_core::{Color, Glyph, Point, Size};
+//!
+//! let mut frame = Frame::new(Size::new(10, 3));
+//! frame.layer(0).text(Point::new(1, 1), "hi", Style::fg(Color::GREEN));
+//! frame.layer(1).glyph(Point::new(1, 1), Glyph::new('@'));
+//! let buf = CellBuffer::rasterize(&frame);
+//! assert_eq!(buf.to_text(), "\n @i\n");
+//! ```
+
+mod backend;
+mod buffer;
+mod camera;
+mod frame;
+mod style;
+pub mod ui;
+
+pub use backend::{
+    Backend, Capabilities, ColorDepth, HeadlessBackend, InputBackend, RenderBackend,
+};
+pub use buffer::{CONTINUATION, CellBuffer};
+pub use camera::Camera;
+pub use frame::{DrawCmd, Frame, Layer, LayerMut};
+pub use style::{BorderStyle, Line, Span, Style};

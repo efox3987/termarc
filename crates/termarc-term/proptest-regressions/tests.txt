@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc cc29650137d7265a8ee063f14d9568d30f192ceaa3be504614b909d5cbced35a # shrinks to steps = [Frame([GlyphCmd { x: 0, y: 0, ch: '!', fg: Reset, bg: None, attrs: 11 }])], depth = TrueColor

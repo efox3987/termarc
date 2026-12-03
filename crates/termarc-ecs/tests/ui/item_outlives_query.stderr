@@ -1,0 +1,19 @@
+error[E0716]: temporary value dropped while borrowed
+ --> tests/ui/item_outlives_query.rs:6:26
+  |
+6 |     let items: Vec<&A> = w.query::<&A>().iter().collect(); // borrow of a dropped temporary
+  |                          ^^^^^^^^^^^^^^^                 - temporary value is freed at the end of this statement
+  |                          |
+  |                          creates a temporary value which is freed while still in use
+7 |     println!("{}", items[0].0);
+  |                    ----- borrow later used here
+  |
+help: consider consuming the `QueryBorrow<'_, &A>` when turning it into an `Iterator`
+  |
+6 |     let items: Vec<&A> = w.query::<&A>().into_iter().collect(); // borrow of a dropped temporary
+  |                                          +++++
+help: consider using a `let` binding to create a longer lived value
+  |
+6 ~     let mut binding = w.query::<&A>();
+7 ~     let items: Vec<&A> = binding.iter().collect(); // borrow of a dropped temporary
+  |

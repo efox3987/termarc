@@ -1,0 +1,12 @@
+---
+source: crates/termarc-render/src/buffer.rs
+expression: "CellBuffer::rasterize(&f).to_text()"
+---
+┌ Inv ─┐ ╔════╗ ╭────╮ ┏━━━━┓
+│      │ ║    ║ │    │ ┃    ┃
+└──────┘ ╚════╝ ╰────╯ ┗━━━━┛
+
++ a l+
+|    |                   ┌────
++----+                   │
+                         │

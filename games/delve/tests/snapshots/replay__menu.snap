@@ -1,0 +1,24 @@
+---
+source: games/delve/tests/replay.rs
+expression: a.screen().unwrap()
+---
+
+
+
+
+
+
+
+
+                    ██████  ███████ ██      ██    ██ ███████
+                    ██   ██ ██      ██      ██    ██ ██
+                    ██   ██ █████   ██      ██    ██ █████
+                    ██   ██ ██      ██       ██  ██  ██
+                    ██████  ███████ ███████   ████   ███████
+
+                              a termarc roguelike
+
+
+                           [n] New game     [q] Quit
+
+                                     seed 7

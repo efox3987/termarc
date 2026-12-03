@@ -1,0 +1,21 @@
+[package]
+name = "termarc-engine"
+description = "The termarc engine core: app builder, plugins, staged scheduler, fixed/reactive main loop, time, input actions and state machine."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+termarc-core.workspace = true
+termarc-ecs.workspace = true
+termarc-input.workspace = true
+termarc-render.workspace = true
+log = { version = "0.4", features = ["std"] }
+
+[dev-dependencies]
+proptest.workspace = true
+log = "0.4"
+
+[lints]
+workspace = true

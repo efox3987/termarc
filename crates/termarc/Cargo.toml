@@ -1,0 +1,27 @@
+[package]
+name = "termarc"
+description = "A small ECS game engine with a pluggable renderer; ships with a terminal backend."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["term"]
+term = ["dep:termarc-term"]
+
+[dependencies]
+termarc-core.workspace = true
+termarc-ecs.workspace = true
+termarc-input.workspace = true
+termarc-render.workspace = true
+termarc-engine.workspace = true
+termarc-grid.workspace = true
+termarc-term = { workspace = true, optional = true }
+
+[dev-dependencies]
+vt100 = "0.18"
+insta.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "games/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.86"
+
+[workspace.dependencies]
+termarc-core = { path = "crates/termarc-core" }
+termarc-ecs = { path = "crates/termarc-ecs" }
+termarc-input = { path = "crates/termarc-input" }
+termarc-render = { path = "crates/termarc-render" }
+termarc-term = { path = "crates/termarc-term" }
+termarc-grid = { path = "crates/termarc-grid" }
+termarc-engine = { path = "crates/termarc-engine" }
+insta = "1"
+proptest = "1"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

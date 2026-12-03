@@ -1,0 +1,70 @@
+//! # termarc
+//!
+//! A small entity-component-system game engine whose renderer is a pluggable backend.
+//! The default backend draws to the terminal.
+//!
+//! ```no_run
+//! use termarc::prelude::*;
+//!
+//! struct Pos(Point);
+//!
+//! fn main() -> termarc::Result<()> {
+//!     App::new()
+//!         .with_backend(TerminalBackend::new()?)
+//!         .loop_mode(LoopMode::Reactive { max_wait: None })
+//!         .with_plugin(DefaultPlugins)
+//!         .with_actions(ActionMap::new().with_all(keys::directions()))
+//!         .with_system(Stage::Startup, |w: &mut World| { w.spawn((Pos(Point::new(5, 5)),)); })
+//!         .with_system(Stage::Update, |w: &mut World| {
+//!             let Some(dir) = w.resource::<ActionState<Dir>>().first() else { return };
+//!             for pos in w.query::<&mut Pos>().iter() { pos.0 += dir.offset(); }
+//!         })
+//!         .with_system(Stage::Render, |w: &mut World| {
+//!             let mut frame = w.resource_mut::<Frame>();
+//!             for pos in w.query::<&Pos>().iter() {
+//!                 frame.layer(0).glyph(pos.0, Glyph::new('@').fg(Color::YELLOW));
+//!             }
+//!         })
+//!         .run()
+//! }
+//! ```
+//!
+//! Crates: [`core`] (geometry, color, RNG), [`ecs`], [`input`], [`render`] (frames, layers,
+//! backend traits, headless backend, UI helpers), [`engine`] (app, scheduler, loop, states),
+//! [`grid`] (FOV, pathfinding, map generation, turn scheduling) and `term` (terminal backend).
+
+pub use termarc_core as core;
+pub use termarc_ecs as ecs;
+pub use termarc_engine as engine;
+pub use termarc_grid as grid;
+pub use termarc_input as input;
+pub use termarc_render as render;
+#[cfg(feature = "term")]
+pub use termarc_term as term;
+
+pub use termarc_core::{Error, Result};
+
+/// Everything a typical game needs.
+pub mod prelude {
+    pub use termarc_core::{
+        Attrs, Color, Dir, Error, Glyph, Named, Point, Rect, Result, Rng, Size,
+    };
+    pub use termarc_ecs::{
+        Bundle, Commands, Entity, EventReader, Events, Res, ResMut, With, Without, World,
+    };
+    pub use termarc_engine::{
+        Action, ActionMap, ActionState, App, AppExit, Clock, DefaultPlugins, Input,
+        IntoSystemConfig, Label, LoopMode, ManualClock, NextState, OnEnter, OnExit, Plugin, Redraw,
+        Stage, State, Time, Viewport, in_state, keys, resource_exists, state_in_stack,
+    };
+    pub use termarc_grid::{DijkstraMap, EnergyScheduler, Grid, astar, fov, line, mapgen};
+    pub use termarc_input::{
+        InputEvent, KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseKind,
+    };
+    pub use termarc_render::{
+        Backend, BorderStyle, Camera, CellBuffer, ColorDepth, Frame, HeadlessBackend, LayerMut,
+        Line, Span, Style, ui,
+    };
+    #[cfg(feature = "term")]
+    pub use termarc_term::TerminalBackend;
+}

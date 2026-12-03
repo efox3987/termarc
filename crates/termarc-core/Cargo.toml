@@ -1,0 +1,16 @@
+[package]
+name = "termarc-core"
+description = "Core shared types for the termarc engine: geometry, color, glyphs, RNG."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+thiserror = "2"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

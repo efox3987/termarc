@@ -1,0 +1,11 @@
+---
+source: crates/termarc/tests/backends.rs
+expression: headless.screen().unwrap()
+---
+
+
+ ###################
+ #........@...#.....
+ #............#.....
+ #..................
+pos 9,1 界

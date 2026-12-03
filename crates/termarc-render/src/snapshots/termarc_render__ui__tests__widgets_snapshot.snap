@@ -1,0 +1,16 @@
+---
+source: crates/termarc-render/src/ui.rs
+expression: b.to_text()
+---
+┌ Status ────────────────────┐
+│          HP: 7/10          │
+│            0/0             │
+│                            │
+│A goblin appears and snarls │
+│at you menacingly.          │
+│You hit the goblin.         │
+│                            │
+│scroll                      │
+│dagger                      │
+│        [esc] close         │
+└────────────────────────────┘

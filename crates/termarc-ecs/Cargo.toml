@@ -1,0 +1,21 @@
+[package]
+name = "termarc-ecs"
+description = "A small sparse-set entity-component-system for the termarc engine."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+proptest.workspace = true
+trybuild = "1"
+criterion = { version = "0.5", default-features = false }
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "ecs"
+harness = false

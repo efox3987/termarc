@@ -1,0 +1,249 @@
+use crate::{BorderStyle, Camera, Style};
+use termarc_core::{Color, Glyph, Point, Rect, Size};
+
+/// A single backend-agnostic drawing instruction, in layer-local coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DrawCmd {
+    /// Put one glyph.
+    Glyph {
+        /// Cell.
+        pos: Point,
+        /// What to draw.
+        glyph: Glyph,
+    },
+    /// A single line of text starting at `pos` (no wrapping; newlines are not interpreted).
+    Text {
+        /// Start cell.
+        pos: Point,
+        /// The text.
+        text: String,
+        /// Style.
+        style: Style,
+        /// Truncate after this many columns.
+        max_width: Option<u16>,
+    },
+    /// Fill a rectangle with one glyph.
+    Fill {
+        /// Area.
+        rect: Rect,
+        /// Glyph.
+        glyph: Glyph,
+    },
+    /// Recolor the cells in `rect` without changing their characters (highlights, tints).
+    Tint {
+        /// Area.
+        rect: Rect,
+        /// New foreground, if any.
+        fg: Option<Color>,
+        /// New background, if any.
+        bg: Option<Color>,
+    },
+    /// Draw a border around `rect` (the border occupies the outermost cells).
+    Border {
+        /// Area including the border.
+        rect: Rect,
+        /// Character set.
+        border: BorderStyle,
+        /// Border style.
+        style: Style,
+        /// Optional title written into the top edge.
+        title: Option<String>,
+    },
+}
+
+/// A z-ordered list of commands with an optional clip rect and a translation.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Layer {
+    /// Draw order: higher is on top. Equal z keeps insertion order.
+    pub z: i16,
+    /// Screen-space clip (`None` = whole frame).
+    pub clip: Option<Rect>,
+    /// Added to every command position (layer-local → screen).
+    pub offset: Point,
+    /// The commands.
+    pub cmds: Vec<DrawCmd>,
+}
+
+/// Everything to be drawn this frame. Filled by game systems, consumed by a backend.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Frame {
+    size: Size,
+    layers: Vec<Layer>,
+}
+
+impl Frame {
+    /// An empty frame of the given size.
+    pub fn new(size: Size) -> Self {
+        Frame {
+            size,
+            layers: Vec::new(),
+        }
+    }
+    /// Frame size in cells.
+    pub fn size(&self) -> Size {
+        self.size
+    }
+    /// The whole-frame rect.
+    pub fn area(&self) -> Rect {
+        self.size.rect()
+    }
+    /// Change the size (e.g. after a resize) and drop all layers.
+    pub fn reset(&mut self, size: Size) {
+        self.size = size;
+        self.layers.clear();
+    }
+    /// Drop all layers, keeping the size.
+    pub fn clear(&mut self) {
+        self.layers.clear();
+    }
+    /// Layers in insertion order.
+    pub fn layers(&self) -> &[Layer] {
+        &self.layers
+    }
+    /// Whether nothing has been drawn.
+    pub fn is_empty(&self) -> bool {
+        self.layers.iter().all(|l| l.cmds.is_empty())
+    }
+
+    /// Start a new screen-space layer at depth `z`.
+    pub fn layer(&mut self, z: i16) -> LayerMut<'_> {
+        self.push_layer(Layer {
+            z,
+            ..Layer::default()
+        })
+    }
+
+    /// Start a new layer at depth `z` clipped to `clip` (screen space, no translation).
+    pub fn layer_clipped(&mut self, z: i16, clip: Rect) -> LayerMut<'_> {
+        self.push_layer(Layer {
+            z,
+            clip: Some(clip),
+            ..Layer::default()
+        })
+    }
+
+    /// Start a world-space layer: positions are world coordinates, transformed by `camera`
+    /// and clipped to its viewport.
+    pub fn layer_with_camera(&mut self, z: i16, camera: &Camera) -> LayerMut<'_> {
+        self.push_layer(Layer {
+            z,
+            clip: Some(camera.viewport),
+            offset: camera.offset(),
+            cmds: Vec::new(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn layers_mut_for_test(&mut self) -> &mut Vec<Layer> {
+        &mut self.layers
+    }
+
+    fn push_layer(&mut self, layer: Layer) -> LayerMut<'_> {
+        self.layers.push(layer);
+        LayerMut {
+            layer: self.layers.last_mut().expect("just pushed"),
+        }
+    }
+}
+
+/// Builder for one layer's commands.
+pub struct LayerMut<'f> {
+    layer: &'f mut Layer,
+}
+
+impl LayerMut<'_> {
+    /// Push a raw command.
+    pub fn push(&mut self, cmd: DrawCmd) -> &mut Self {
+        self.layer.cmds.push(cmd);
+        self
+    }
+    /// The layer's clip rect, if any (screen space).
+    pub fn clip(&self) -> Option<Rect> {
+        self.layer.clip
+    }
+    /// Draw one glyph.
+    pub fn glyph(&mut self, pos: Point, glyph: impl Into<Glyph>) -> &mut Self {
+        self.push(DrawCmd::Glyph {
+            pos,
+            glyph: glyph.into(),
+        })
+    }
+    /// Draw text.
+    pub fn text(&mut self, pos: Point, text: impl Into<String>, style: Style) -> &mut Self {
+        self.push(DrawCmd::Text {
+            pos,
+            text: text.into(),
+            style,
+            max_width: None,
+        })
+    }
+    /// Draw text truncated to `max_width` columns.
+    pub fn text_clipped(
+        &mut self,
+        pos: Point,
+        text: impl Into<String>,
+        style: Style,
+        max_width: u16,
+    ) -> &mut Self {
+        self.push(DrawCmd::Text {
+            pos,
+            text: text.into(),
+            style,
+            max_width: Some(max_width),
+        })
+    }
+    /// Fill a rect.
+    pub fn fill(&mut self, rect: Rect, glyph: impl Into<Glyph>) -> &mut Self {
+        self.push(DrawCmd::Fill {
+            rect,
+            glyph: glyph.into(),
+        })
+    }
+    /// Recolor a rect, keeping its characters.
+    pub fn tint(&mut self, rect: Rect, fg: Option<Color>, bg: Option<Color>) -> &mut Self {
+        self.push(DrawCmd::Tint { rect, fg, bg })
+    }
+    /// Clear a rect to spaces with background `style.bg` (or the default background).
+    pub fn clear(&mut self, rect: Rect, style: Style) -> &mut Self {
+        let mut g = style.glyph(' ');
+        g.bg = Some(style.bg.unwrap_or_default());
+        self.fill(rect, g)
+    }
+    /// Draw a border, optionally titled.
+    pub fn border(
+        &mut self,
+        rect: Rect,
+        border: BorderStyle,
+        style: Style,
+        title: Option<&str>,
+    ) -> &mut Self {
+        self.push(DrawCmd::Border {
+            rect,
+            border,
+            style,
+            title: title.map(str::to_string),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layers_record_commands() {
+        let mut f = Frame::new(Size::new(4, 4));
+        assert!(f.is_empty());
+        f.layer(3)
+            .glyph(Point::new(0, 0), '@')
+            .text(Point::ZERO, "x", Style::DEFAULT);
+        f.layer_clipped(1, Rect::new(0, 0, 2, 2))
+            .fill(Rect::new(0, 0, 4, 4), '.');
+        assert_eq!(f.layers().len(), 2);
+        assert_eq!(f.layers()[0].cmds.len(), 2);
+        assert_eq!(f.layers()[1].clip, Some(Rect::new(0, 0, 2, 2)));
+        f.reset(Size::new(8, 2));
+        assert!(f.is_empty());
+        assert_eq!(f.area(), Rect::new(0, 0, 8, 2));
+    }
+}

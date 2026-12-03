@@ -1,0 +1,19 @@
+[package]
+name = "termarc-render"
+description = "Backend-agnostic rendering front-end for termarc: frames, layers, draw commands, rasteriser, UI helpers and backend traits."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+termarc-core.workspace = true
+termarc-input.workspace = true
+unicode-width = "0.2"
+
+[dev-dependencies]
+proptest.workspace = true
+insta.workspace = true
+
+[lints]
+workspace = true

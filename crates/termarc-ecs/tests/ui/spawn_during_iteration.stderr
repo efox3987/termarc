@@ -1,0 +1,22 @@
+error[E0502]: cannot borrow `w` as mutable because it is also borrowed as immutable
+ --> tests/ui/spawn_during_iteration.rs:7:9
+  |
+6 |       for _a in w.query::<&A>().iter() {
+  |       -         ---------------
+  |       |         |
+  |       |         immutable borrow occurs here
+  |  _____|         a temporary with access to the immutable borrow is created here ...
+  | |
+7 | |         w.spawn((A,)); // structural change needs &mut World: must use Commands
+  | |         ^^^^^^^^^^^^^ mutable borrow occurs here
+8 | |     }
+  | |     -
+  | |     |
+  | |_____... and the immutable borrow might be used here, when that temporary is dropped and runs the destructor for type `QueryBorrow<'_, &A>`
+  |       this for loop borrows `w` immutably, preventing mutation within its body
+  |
+  = help: consider using an index-based loop instead, or collecting modifications into a separate collection
+help: consider adding semicolon after the expression so its temporaries are dropped sooner, before the local variables declared by the block are dropped
+  |
+8 |     };
+  |      +

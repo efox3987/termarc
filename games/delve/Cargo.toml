@@ -1,0 +1,16 @@
+[package]
+name = "delve"
+description = "Delve: a sample roguelike built on the termarc engine."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+termarc = { path = "../../crates/termarc" }
+
+[dev-dependencies]
+insta.workspace = true
+
+[lints]
+workspace = true

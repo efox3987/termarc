@@ -1,0 +1,60 @@
+# termarc architecture (as built)
+
+## Layers
+
+```
+ delve (game)          ── systems: fn(&mut World)
+   │
+ termarc (facade, prelude)
+   │
+ termarc-engine        App · Plugin · Schedule/Stage · loop · Time · Input/ActionMap · State stack
+   │        │
+ termarc-ecs   termarc-render ── backend traits (RenderBackend, InputBackend, Backend) + HeadlessBackend
+   │             │      ▲
+ termarc-core  termarc-input   termarc-term (crossterm)  ← the only crate that knows about a terminal
+ termarc-grid (algorithms; depends only on core)
+```
+
+## Decoupling: extract → command list → backend present
+
+1. `Render`-stage systems write backend-agnostic `DrawCmd`s (`Glyph`, `Text`, `Fill`, `Tint`, `Border`)
+   into z-ordered `Layer`s of the `Frame` resource, in logical cell coordinates (optionally through a `Camera`).
+2. After `Render` the engine calls `Box<dyn Backend>::present(&Frame)`.
+3. Backends rasterise however they like; both shipped backends use the shared `CellBuffer` rasteriser
+   (z-sort, clip, translate, transparent backgrounds, wide characters).
+4. `TerminalBackend` diffs against the previous buffer and writes only changed cells, tracking cursor
+   and SGR pen, inside one synchronized-update block per frame; colors are downsampled per `ColorDepth`.
+5. Input flows back as engine-owned `InputEvent`s. `cargo tree` in CI proves no other crate depends on crossterm.
+
+## Frame pipeline
+
+`wait (LoopMode)` → swap event buffers → `Time::tick` (fixed-step accumulator, 250 ms clamp)
+→ consume input (Reactive mode: one command per frame) → update `ActionState`s
+→ `First` → `FixedUpdate`×N → `PreUpdate` → `Update` → **state transitions** → `PostUpdate`
+→ reset `Frame` to `Viewport` → `Render` → **present** → `Last` → check `AppExit`.
+
+Commands queued by a system are flushed right after it runs.
+
+## ECS internals
+
+- `Entity { index: u32, generation: NonZeroU32 }`; freeing bumps the generation (slots retire on overflow).
+- One `SparseSet<T>` per component: paged sparse index (1024/page) → dense `Vec<Entity>` + `Vec<T>`; swap-remove.
+- Storages and resources live in `RefCell`s: queries take `&World`, borrows are checked at runtime with
+  messages naming the conflicting type; structural changes need `&mut World` (or `Commands`).
+- Queries: `QueryData` for `Entity`, `&T`, `&mut T`, `Option<&T>`, `Option<&mut T>`, tuples ≤ 8;
+  filters `With`/`Without` (tuples ≤ 4). Iteration is driven by the smallest constraining storage.
+- The only `unsafe` is in the `&mut T` fetch (distinct dense indices from a held `RefMut`); Miri runs in CI.
+- `Events<T>`: double-buffered, per-reader cursors; each reader sees each event once.
+
+## State machine
+
+`State<S>` is a stack. `NextState` queues `set`, `push`, `pop`, `pop_to_bottom`, `reset`; transitions run
+`OnExit`/`OnEnter` schedules after `Update` (chains allowed, capped at 64 per frame). `in_state` matches the
+top; `state_in_stack` matches anywhere (draw gameplay under overlays).
+
+## Delve
+
+Bottom state `Playing` with `Inventory`, `Targeting`, `Help`, `Dead`, `Victory` overlays. Turns use
+`EnergyScheduler<Entity>`: the player's action spends energy, then monsters act until the player is ready
+again — all within one frame. Monsters chase on a Dijkstra map; FOV is symmetric shadowcasting, so
+"monster sees player" == "player sees monster".

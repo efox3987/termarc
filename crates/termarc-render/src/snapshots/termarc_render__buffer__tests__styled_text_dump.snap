@@ -1,0 +1,10 @@
+---
+source: crates/termarc-render/src/buffer.rs
+expression: "CellBuffer::rasterize(&f).to_styled_text()"
+---
+@ g
+---
+abc
+a = fg Rgb(240, 210, 60) bg Some(Reset) attrs 0x01
+b = fg Reset bg Some(Reset) attrs 0x00
+c = fg Rgb(80, 200, 80) bg Some(Rgb(0, 0, 0)) attrs 0x00

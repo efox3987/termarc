@@ -1,0 +1,20 @@
+[package]
+name = "termarc-term"
+description = "Terminal backend for termarc built on crossterm: diffed double-buffered output, color downsampling and input translation."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+termarc-core.workspace = true
+termarc-input.workspace = true
+termarc-render.workspace = true
+crossterm = "0.29"
+
+[dev-dependencies]
+proptest.workspace = true
+vt100 = "0.18"
+
+[lints]
+workspace = true

@@ -1,0 +1,8 @@
+error[E0515]: cannot return value referencing local variable `w`
+ --> tests/ui/resource_outlives_world.rs:5:5
+  |
+5 |     w.resource::<u32>()
+  |     -^^^^^^^^^^^^^^^^^^
+  |     |
+  |     returns a value referencing data owned by the current function
+  |     `w` is borrowed here
