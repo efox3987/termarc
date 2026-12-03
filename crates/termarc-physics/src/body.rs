@@ -33,8 +33,10 @@ pub struct RigidBody {
     pub angular_damping: f32,
     /// Multiplier on world gravity (0 = floats).
     pub gravity_scale: f32,
-    inv_mass: f32,
-    inv_inertia: f32,
+    pub(crate) inv_mass: f32,
+    pub(crate) inv_inertia: f32,
+    pub(crate) sleeping: bool,
+    pub(crate) sleep_timer: f32,
     force: Vec2,
     torque: f32,
     prev_pos: Vec2,
@@ -74,6 +76,8 @@ impl RigidBody {
             gravity_scale: 1.0,
             inv_mass,
             inv_inertia,
+            sleeping: false,
+            sleep_timer: 0.0,
             force: Vec2::ZERO,
             torque: 0.0,
             prev_pos: Vec2::ZERO,
@@ -146,6 +150,7 @@ impl RigidBody {
 
     /// Move instantly, without interpolating from the old position (spawns, respawns).
     pub fn teleport(&mut self, pos: Vec2, angle: f32) {
+        self.wake();
         self.pos = pos;
         self.angle = angle;
         self.prev_pos = pos;
@@ -154,23 +159,27 @@ impl RigidBody {
 
     /// Accumulate a force through the centre of mass for the next step.
     pub fn apply_force(&mut self, f: Vec2) {
+        self.wake();
         self.force += f;
     }
 
     /// Accumulate a force applied at a world-space point (also produces torque).
     pub fn apply_force_at(&mut self, f: Vec2, point: Vec2) {
+        self.wake();
         self.force += f;
         self.torque += (point - self.pos).cross(f);
     }
 
     /// Accumulate a torque for the next step.
     pub fn apply_torque(&mut self, t: f32) {
+        self.wake();
         self.torque += t;
     }
 
     /// Change velocity immediately by `impulse / mass`.
     pub fn apply_impulse(&mut self, impulse: Vec2) {
         if self.kind == BodyKind::Dynamic {
+            self.wake();
             self.vel += impulse * self.inv_mass;
         }
     }
@@ -178,6 +187,7 @@ impl RigidBody {
     /// An impulse at a world-space point (changes linear and angular velocity).
     pub fn apply_impulse_at(&mut self, impulse: Vec2, point: Vec2) {
         if self.kind == BodyKind::Dynamic {
+            self.wake();
             self.vel += impulse * self.inv_mass;
             self.ang_vel += (point - self.pos).cross(impulse) * self.inv_inertia;
         }
@@ -243,33 +253,86 @@ impl RigidBody {
         )
     }
 
-    /// Advance one fixed step with semi-implicit (symplectic) Euler: velocities first, then
-    /// positions from the new velocities. Clears accumulated forces.
-    pub fn integrate(&mut self, dt: f32, gravity: Vec2, max_speed: f32) {
+    /// Set the velocity and wake the body (writing `vel` directly does not wake it).
+    pub fn set_velocity(&mut self, vel: Vec2) {
+        self.vel = vel;
+        self.wake();
+    }
+
+    /// Whether the body is asleep: at rest, skipped by integration until something touches,
+    /// pushes or moves it.
+    pub fn is_sleeping(&self) -> bool {
+        self.sleeping
+    }
+
+    /// Wake the body up.
+    pub fn wake(&mut self) {
+        self.sleeping = false;
+        self.sleep_timer = 0.0;
+    }
+
+    /// Put a dynamic body to sleep immediately (zeroes its velocity).
+    pub fn sleep(&mut self) {
+        if self.kind == BodyKind::Dynamic {
+            self.sleeping = true;
+            self.vel = Vec2::ZERO;
+            self.ang_vel = 0.0;
+        }
+    }
+
+    /// Whether the solver can move this body right now.
+    pub(crate) fn is_movable(&self) -> bool {
+        self.kind == BodyKind::Dynamic && !self.sleeping
+    }
+
+    /// Start a fixed step: remember the pose for interpolation.
+    pub(crate) fn begin_step(&mut self) {
         self.prev_pos = self.pos;
         self.prev_angle = self.angle;
+    }
+
+    /// Apply accumulated forces, gravity and damping over `h` seconds.
+    pub(crate) fn integrate_velocity(&mut self, h: f32, gravity: Vec2, max_speed: f32) {
         match self.kind {
             BodyKind::Static => {
                 self.vel = Vec2::ZERO;
                 self.ang_vel = 0.0;
             }
-            BodyKind::Kinematic => {
-                self.pos += self.vel * dt;
-                self.angle += self.ang_vel * dt;
-            }
+            BodyKind::Kinematic => {}
+            BodyKind::Dynamic if self.sleeping => {}
             BodyKind::Dynamic => {
                 let acc = self.force * self.inv_mass + gravity * self.gravity_scale;
-                self.vel += acc * dt;
-                self.vel /= 1.0 + self.linear_damping * dt;
+                self.vel += acc * h;
+                self.vel /= 1.0 + self.linear_damping * h;
                 self.vel = self.vel.clamp_length(max_speed);
-                self.ang_vel += self.torque * self.inv_inertia * dt;
-                self.ang_vel /= 1.0 + self.angular_damping * dt;
-                self.pos += self.vel * dt;
-                self.angle += self.ang_vel * dt;
+                self.ang_vel += self.torque * self.inv_inertia * h;
+                self.ang_vel /= 1.0 + self.angular_damping * h;
             }
         }
+    }
+
+    /// Move by the current velocity over `h` seconds.
+    pub(crate) fn integrate_position(&mut self, h: f32) {
+        if self.kind != BodyKind::Static && !self.sleeping {
+            self.pos += self.vel * h;
+            self.angle += self.ang_vel * h;
+        }
+    }
+
+    /// Forget accumulated forces (end of a fixed step).
+    pub(crate) fn clear_forces(&mut self) {
         self.force = Vec2::ZERO;
         self.torque = 0.0;
+    }
+
+    /// Advance one fixed step with semi-implicit (symplectic) Euler: velocities first, then
+    /// positions from the new velocities. Clears accumulated forces. (No collisions: the
+    /// physics step uses this per sub-step together with the contact solver.)
+    pub fn integrate(&mut self, dt: f32, gravity: Vec2, max_speed: f32) {
+        self.begin_step();
+        self.integrate_velocity(dt, gravity, max_speed);
+        self.integrate_position(dt);
+        self.clear_forces();
     }
 }
 

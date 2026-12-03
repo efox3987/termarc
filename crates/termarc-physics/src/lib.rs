@@ -1,8 +1,11 @@
 //! 2D rigid-body physics for termarc.
 //!
-//! Add [`PhysicsPlugin`] and give entities a [`RigidBody`]. Every fixed step
-//! (`Stage::FixedUpdate`) the plugin integrates all bodies with semi-implicit Euler, so motion
-//! is independent of the frame rate and deterministic for the same inputs. Systems that apply
+//! Add [`PhysicsPlugin`] and give entities a [`RigidBody`] (and a [`Collider`] to collide);
+//! insert a [`Terrain`] resource for solid tiles. Every fixed step (`Stage::FixedUpdate`) the
+//! plugin integrates bodies with semi-implicit Euler and resolves contacts (see the
+//! `solver` module docs), so motion is independent of the frame rate and deterministic for
+//! the same inputs. Hits are reported as [`CollisionEvent`]s; [`Contacts`] lists what is
+//! touching. Systems that apply
 //! forces should run in `FixedUpdate` *before* [`PHYSICS`]; drawing uses
 //! [`RigidBody::interpolated`] with `Time::alpha` to stay smooth between steps.
 //!
@@ -24,8 +27,12 @@
 //! ```
 
 mod body;
+mod collider;
+mod solver;
 
 pub use body::{BodyKind, RigidBody, inertia};
+pub use collider::{Circle, Collider, Terrain, layers};
+pub use solver::{CollisionEvent, Contacts};
 
 use termarc_core::Vec2;
 use termarc_ecs::World;
@@ -44,6 +51,20 @@ pub struct PhysicsSettings {
     pub max_speed: f32,
     /// Set false to freeze the simulation (pause menus).
     pub running: bool,
+    /// Upper bound on sub-steps per fixed step (fast bodies use more).
+    pub max_substeps: u32,
+    /// Velocity solver iterations per sub-step.
+    pub iterations: u32,
+    /// Approach speed below which contacts don't bounce (kills resting jitter).
+    pub restitution_threshold: f32,
+    /// Approach speed at which a contact is reported as a [`CollisionEvent`].
+    pub event_speed: f32,
+    /// Bodies slower than this (units/s)...
+    pub sleep_linear: f32,
+    /// ...and spinning slower than this (rad/s)...
+    pub sleep_angular: f32,
+    /// ...for this long (s) fall asleep.
+    pub sleep_time: f32,
 }
 
 impl Default for PhysicsSettings {
@@ -52,6 +73,13 @@ impl Default for PhysicsSettings {
             gravity: Vec2::new(0.0, 40.0),
             max_speed: 2_000.0,
             running: true,
+            max_substeps: 4,
+            iterations: 8,
+            restitution_threshold: 3.0,
+            event_speed: 2.0,
+            sleep_linear: 1.0,
+            sleep_angular: 0.5,
+            sleep_time: 0.5,
         }
     }
 }
@@ -63,6 +91,12 @@ pub struct PhysicsStats {
     pub steps: u64,
     /// Bodies integrated in the last step.
     pub bodies: usize,
+    /// Sub-steps used by the last step.
+    pub substeps: u32,
+    /// Contact constraints in the last sub-step.
+    pub contacts: usize,
+    /// Terrain revision seen by the last step.
+    pub terrain_revision: Option<u64>,
 }
 
 /// Registers [`PhysicsSettings`], [`PhysicsStats`] and the integration system.
@@ -74,25 +108,30 @@ pub struct PhysicsPlugin {
 
 impl Plugin for PhysicsPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(self.settings);
-        app.insert_resource(PhysicsStats::default());
+        install(app.world_mut(), self.settings);
         app.add_system(Stage::FixedUpdate, step.label(PHYSICS));
     }
 }
 
-/// Integrate every body by one fixed step (the plugin's system; public for custom loops).
+/// Register the physics resources and events on a bare `World` (what the plugin does), for
+/// running [`step`] without an `App`.
+pub fn install(world: &mut World, settings: PhysicsSettings) {
+    world.insert_resource(settings);
+    world.insert_resource(PhysicsStats::default());
+    world.insert_resource(Contacts::default());
+    world.add_event::<CollisionEvent>();
+}
+
+/// Simulate one fixed step: `Time::fixed_delta` if a `Time` resource exists, else 1/60 s.
+/// (The plugin's system; public for custom loops and tests.)
 pub fn step(world: &mut World) {
     let settings = *world.resource::<PhysicsSettings>();
     if !settings.running {
         return;
     }
-    let dt = world.resource::<Time>().fixed_delta.as_secs_f32();
-    let mut n = 0;
-    for body in world.query::<&mut RigidBody>().iter() {
-        body.integrate(dt, settings.gravity, settings.max_speed);
-        n += 1;
-    }
-    let mut stats = world.resource_mut::<PhysicsStats>();
-    stats.steps += 1;
-    stats.bodies = n;
+    let dt = world
+        .get_resource::<Time>()
+        .map_or(1.0 / 60.0, |t| t.fixed_delta.as_secs_f32());
+    solver::simulate(world, dt);
+    world.resource_mut::<PhysicsStats>().steps += 1;
 }

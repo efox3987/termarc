@@ -64,7 +64,8 @@ pub mod prelude {
         InputEvent, KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseKind,
     };
     pub use termarc_physics::{
-        BodyKind, PHYSICS, PhysicsPlugin, PhysicsSettings, RigidBody, inertia,
+        BodyKind, Circle, Collider, CollisionEvent, Contacts, PHYSICS, PhysicsPlugin,
+        PhysicsSettings, RigidBody, Terrain, inertia,
     };
     pub use termarc_render::{
         Backend, BorderStyle, BrailleCanvas, Camera, CellBuffer, ColorDepth, Frame,

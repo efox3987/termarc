@@ -61,12 +61,24 @@ maps held keys through the `ActionMap`, ignoring modifiers.
 
 ## Physics (`termarc-physics`)
 
-`RigidBody` components (dynamic, static, kinematic) are integrated once per fixed step by
-`PhysicsPlugin`'s system, labelled `PHYSICS`; force-applying systems run `.before(PHYSICS)` in
-`FixedUpdate`. Semi-implicit Euler keeps oscillating systems' energy bounded; results are
-bit-identical for the same inputs regardless of frame pacing. Bodies keep their previous pose so
-drawing uses `interpolated(Time::alpha)`. Units in Cavefall: Braille dots and seconds. Collisions,
-destructible terrain and particles are the next phases.
+`RigidBody` components (dynamic, static, kinematic) with optional `Collider`s (one or more
+circles: a lander is a hull circle plus two feet) and an optional `Terrain` resource of solid
+unit tiles. `PhysicsPlugin`'s system, labelled `PHYSICS`, runs once per fixed step;
+force-applying systems run `.before(PHYSICS)` in `FixedUpdate`.
+
+Each step is split into up to `max_substeps` sub-steps (more when bodies move fast relative to
+their size). A sub-step integrates velocities, gathers **speculative contacts** (circle–circle
+through a sort-and-sweep broadphase; circle–tile, skipping faces and corners shared with a
+solid neighbour so bodies don't catch on tile seams), solves normal + Coulomb friction impulses
+with sequential impulses, applies restitution from the pre-solve approach speed, integrates
+positions and projects out leftover overlap (positions only, so it never adds energy).
+Speculative contacts let gaps close but never past contact, so nothing tunnels through a
+1-unit wall even at the speed cap. Slow bodies fall asleep; impulses, fast neighbours and any
+terrain edit wake them. Hits above `event_speed` become `CollisionEvent`s; `Contacts` lists
+everything touching. Everything iterates in entity order, so runs are bit-identical.
+
+Bodies keep their previous pose so drawing uses `interpolated(Time::alpha)`. Units in Cavefall:
+Braille dots and seconds.
 
 ## State machine
 

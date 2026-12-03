@@ -1,6 +1,6 @@
-//! Flight sandbox (Cavefall phases 0–2): a rigid-body ship drawn in Braille, flown with held
-//! keys. Thrust: w / Up. Rotate: a d / Left Right. Space toggles thrust on terminals without
-//! key-release reporting. Esc quits.
+//! Flight sandbox (Cavefall phases 0–3): a rigid-body ship drawn in Braille, flown with held
+//! keys through a cave, landing on the pad. Thrust: w / Up. Rotate: a d / Left Right. Space
+//! toggles thrust on terminals without key-release reporting. Esc quits.
 //! Run: `cargo run -p termarc --example flight`
 #![allow(missing_docs)]
 
@@ -19,6 +19,7 @@ struct Player;
 struct Controls {
     thrust_latched: bool,
     thrusting: bool,
+    last_impact: f32,
 }
 
 const THRUST: f32 = 90.0; // dots/s² for mass 1
@@ -49,20 +50,36 @@ fn main() -> termarc::Result<()> {
         .with_resource(Controls::default())
         .with_system(Stage::Startup, |w: &mut World| {
             let size = w.resource::<Viewport>().size;
-            let center = Vec2::new(f32::from(size.w), f32::from(size.h) * 2.0);
+            let (dw, dh) = (i32::from(size.w) * 2, i32::from(size.h) * 4);
+            w.insert_resource(cave(dw, dh));
             w.spawn((
                 Player,
                 RigidBody::dynamic(1.0, inertia::disc(1.0, 5.0))
-                    .at(center)
+                    .at(spawn_point(dw, dh))
                     .with_damping(0.15, 3.0),
+                Collider::compound(vec![
+                    Circle::new(Vec2::new(0.0, -1.0), 3.0),
+                    Circle::new(Vec2::new(-3.5, 3.5), 0.8),
+                    Circle::new(Vec2::new(3.5, 3.5), 0.8),
+                ])
+                .with_restitution(0.3)
+                .with_friction(0.8),
             ));
         })
         .with_system(Stage::PreUpdate, |w: &mut World| {
             if w.resource::<Input>().just_pressed(KeyCode::Esc) {
                 w.send_event(AppExit);
             }
+            let mut reader = EventReader::<CollisionEvent>::default();
+            let hardest = reader
+                .read(&w.resource::<Events<CollisionEvent>>())
+                .map(|e| e.speed)
+                .fold(0.0f32, f32::max);
             let acts = w.resource::<ActionState<Ship>>();
             let mut c = w.resource_mut::<Controls>();
+            if hardest > 0.0 {
+                c.last_impact = hardest;
+            }
             if acts.just_triggered(Ship::ToggleThrust) {
                 c.thrust_latched = !c.thrust_latched;
             }
@@ -86,10 +103,11 @@ fn main() -> termarc::Result<()> {
                     if acts.held(Ship::Right) {
                         b.apply_torque(SPIN);
                     }
-                    // wrap around the screen (no collisions until phase 3)
-                    let p = Vec2::new(b.pos.x.rem_euclid(dw), b.pos.y.rem_euclid(dh));
-                    if p != b.pos {
-                        b.teleport(p, b.angle);
+                    // flew out of the cave: start over
+                    if !(0.0..dw).contains(&b.pos.x) || !(0.0..dh).contains(&b.pos.y) {
+                        b.teleport(spawn_point(dw as i32, dh as i32), 0.0);
+                        b.vel = Vec2::ZERO;
+                        b.ang_vel = 0.0;
                     }
                 }
             })
@@ -103,6 +121,26 @@ fn main() -> termarc::Result<()> {
             let body = *w.query::<&RigidBody>().with::<Player>().single().expect("ship");
             let (pos, angle) = body.interpolated(alpha);
             let mut c = BrailleCanvas::new(size.w, size.h);
+            {
+                let t = w.resource::<Terrain>();
+                for y in 0..t.height() {
+                    for x in 0..t.width() {
+                        let p = Point::new(x, y);
+                        if t.is_solid(p) {
+                            let pad = y == pad_y(t.height()) && (x - t.width() / 2).abs() <= 8;
+                            c.set(p, if pad { Color::GREEN } else { Color::rgb(140, 110, 80) });
+                        }
+                    }
+                }
+            }
+            let landed = w
+                .query::<Entity>()
+                .with::<Player>()
+                .single()
+                .and_then(|e| w.resource::<Contacts>().terrain_normal(e))
+                .is_some()
+                && body.vel.length() < 1.0;
+            let impact = w.resource::<Controls>().last_impact;
             let pts: Vec<Point> = HULL.iter().map(|v| (pos + v.rotate(angle)).round_point()).collect();
             for i in 0..pts.len() {
                 c.line(pts[i], pts[(i + 1) % pts.len()], Color::rgb(220, 230, 255));
@@ -115,12 +153,42 @@ fn main() -> termarc::Result<()> {
             c.draw(&mut frame.layer(0), Point::ZERO);
             let speed = body.vel.length();
             let hud = format!(
-                " speed {speed:5.1}  heading {:4.0}°  thrust {}  input {:?}  [w/↑ thrust · a d rotate · space toggle · esc]",
+                " speed {speed:5.1}  heading {:4.0}°  thrust {}  {}  last impact {impact:5.1}  input {:?}  [w/↑ thrust · a d rotate · space toggle · esc]",
                 body.heading().to_degrees(),
                 if thrusting { "ON " } else { "off" },
+                if landed { "LANDED" } else { "flying" },
                 mode
             );
             frame.layer(1).text(Point::ZERO, hud, Style::fg(Color::GREY));
         })
         .run()
+}
+
+fn pad_y(h: i32) -> i32 {
+    h - 12
+}
+
+fn spawn_point(w: i32, h: i32) -> Vec2 {
+    Vec2::new(w as f32 / 2.0, (h as f32 / 4.0).max(12.0))
+}
+
+/// A cave in dots: wavy floor and ceiling, a pillar, and a flat landing pad in the middle.
+fn cave(w: i32, h: i32) -> Terrain {
+    let mut t = Terrain::new(w, h);
+    let pad = pad_y(h);
+    for x in 0..w {
+        let xf = x as f32;
+        let floor = if (x - w / 2).abs() <= 8 {
+            pad
+        } else {
+            pad - 4 + ((xf * 0.11).sin() * 5.0 + (xf * 0.037).cos() * 7.0) as i32
+        };
+        t.fill(Rect::new(x, floor, 1, h - floor), true);
+        let ceiling = 4 + ((xf * 0.07).sin() * 3.0 + 3.0) as i32;
+        t.fill(Rect::new(x, 0, 1, ceiling), true);
+    }
+    t.fill(Rect::new(0, 0, 3, h), true);
+    t.fill(Rect::new(w - 3, 0, 3, h), true);
+    t.fill(Rect::new(w / 4, h / 3, 5, h / 3), true);
+    t
 }
