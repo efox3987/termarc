@@ -29,6 +29,9 @@ pub const FLAG_UNDERLINE: u32 = 4;
 pub const FLAG_WIDE_LEFT: u32 = 8;
 /// Second cell of a double-width glyph (it shows the right half of the left cell's glyph).
 pub const FLAG_WIDE_RIGHT: u32 = 16;
+/// The cell has no background of its own (`None` or `Color::Reset`): see-through in
+/// transparent bands.
+pub const FLAG_NO_BG: u32 = 32;
 
 /// Exponent of the coverage curve `1 - (1 - a)^k`: blending in linear space makes thin
 /// strokes look washed out, so coverage is lifted slightly.
@@ -96,6 +99,11 @@ pub fn pack_row(row: &[Glyph], glyphs: &mut Glyphs, out: &mut Vec<CellGpu>) {
                 })
             }
         };
+        // the default background (cleared cells) shows whatever is beneath in a
+        // transparent band; an explicit colour stays opaque
+        if matches!(g.bg, None | Some(Color::Reset)) {
+            flags |= FLAG_NO_BG;
+        }
         let cell = CellGpu {
             glyph,
             fg: resolve(g.fg, DEFAULT_FG),
@@ -142,6 +150,9 @@ struct Uniforms {
     grid: [u32; 2],
     margin: u32,
     contrast: f32,
+    /// 1: cells without a background are transparent (bands above the bottom one).
+    transparent: u32,
+    _pad: [u32; 3],
 }
 
 /// Upload statistics of the last [`CellPass::prepare`].
@@ -157,21 +168,48 @@ pub struct UploadStats {
     pub full: bool,
 }
 
-/// GPU resources of the cell pass, the glyph cache, and the previous frame for diffing.
-pub struct CellPass {
-    pipeline: wgpu::RenderPipeline,
-    layout: wgpu::BindGroupLayout,
+/// One band's cell buffer on the GPU, and its previous frame for diffing.
+struct Band {
     uniforms: wgpu::Buffer,
     storage: Option<wgpu::Buffer>,
     bind_group: Option<wgpu::BindGroup>,
     bound_generation: u64,
     capacity: usize,
+    prev: Option<CellBuffer>,
+    last: UploadStats,
+}
+
+impl Band {
+    fn new(gpu: &Gpu) -> Band {
+        Band {
+            uniforms: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cells uniforms"),
+                size: std::mem::size_of::<Uniforms>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            storage: None,
+            bind_group: None,
+            bound_generation: u64::MAX,
+            capacity: 0,
+            prev: None,
+            last: UploadStats::default(),
+        }
+    }
+}
+
+/// The cell renderer: pipeline, glyph cache and atlases, shared by any number of cell
+/// *bands* (runs of cell layers between pixel layers, see [`crate::frame`]); each band keeps
+/// its own GPU buffer and diff state. The single-band methods (`prepare`, `draw`,
+/// `render_to`) use band 0.
+pub struct CellPass {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    bands: Vec<Band>,
     glyphs: Glyphs,
     textures: AtlasTextures,
     font_px: f32,
-    prev: Option<CellBuffer>,
     scratch: Vec<CellGpu>,
-    last: UploadStats,
 }
 
 fn entry(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
@@ -193,6 +231,9 @@ fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
         },
     )
 }
+
+/// Premultiplied-alpha blending (every pass writes premultiplied colour).
+pub const PREMULTIPLIED: wgpu::BlendState = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
 
 impl CellPass {
     /// A pass for targets of `format`, drawing glyphs from `fonts` at `font_px` pixels per em.
@@ -250,18 +291,12 @@ impl CellPass {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: None,
+                    blend: Some(PREMULTIPLIED),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
             multiview_mask: None,
             cache: None,
-        });
-        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("cells uniforms"),
-            size: std::mem::size_of::<Uniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
         });
         let max = device.limits().max_texture_dimension_2d;
         let glyphs = Glyphs::new(fonts, font_px, (1, 1), max);
@@ -269,17 +304,11 @@ impl CellPass {
         CellPass {
             pipeline,
             layout,
-            uniforms,
-            storage: None,
-            bind_group: None,
-            bound_generation: u64::MAX,
-            capacity: 0,
+            bands: vec![Band::new(gpu)],
             glyphs,
             textures,
             font_px,
-            prev: None,
             scratch: Vec::new(),
-            last: UploadStats::default(),
         }
     }
 
@@ -293,43 +322,54 @@ impl CellPass {
         &mut self.glyphs
     }
 
-    /// Forget the previous frame: the next `prepare` uploads everything.
+    /// Forget every band's previous frame: the next `prepare` uploads everything.
     pub fn invalidate(&mut self) {
-        self.prev = None;
+        for b in &mut self.bands {
+            b.prev = None;
+        }
     }
 
-    /// What the last `prepare` uploaded.
+    /// What the last `prepare` of band 0 uploaded.
     pub fn last_upload(&self) -> UploadStats {
-        self.last
+        self.bands[0].last
     }
 
-    fn ensure_capacity(&mut self, gpu: &Gpu, cells: usize) {
-        if cells > self.capacity {
+    fn ensure_band(&mut self, gpu: &Gpu, band: usize) {
+        while self.bands.len() <= band {
+            self.bands.push(Band::new(gpu));
+        }
+    }
+
+    fn ensure_capacity(&mut self, gpu: &Gpu, band: usize, cells: usize) {
+        let b = &mut self.bands[band];
+        if cells > b.capacity {
             let capacity = cells.next_power_of_two();
-            self.storage = Some(gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            b.storage = Some(gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("cells"),
                 size: (capacity * std::mem::size_of::<CellGpu>()) as u64,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));
-            self.capacity = capacity;
-            self.prev = None;
-            self.bind_group = None;
+            b.capacity = capacity;
+            b.prev = None;
+            b.bind_group = None;
         }
     }
 
-    fn ensure_bind_group(&mut self, gpu: &Gpu) {
-        if self.bind_group.is_some() && self.bound_generation == self.textures.generation {
+    fn ensure_bind_group(&mut self, gpu: &Gpu, band: usize) {
+        let generation = self.textures.generation;
+        let b = &mut self.bands[band];
+        if b.bind_group.is_some() && b.bound_generation == generation {
             return;
         }
-        let storage = self.storage.as_ref().expect("allocated before binding");
-        self.bind_group = Some(gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let storage = b.storage.as_ref().expect("allocated before binding");
+        b.bind_group = Some(gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cells"),
             layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: self.uniforms.as_entire_binding(),
+                    resource: b.uniforms.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -345,19 +385,20 @@ impl CellPass {
                 },
             ],
         }));
-        self.bound_generation = self.textures.generation;
+        b.bound_generation = generation;
     }
 
-    /// Upload rows that changed since the last frame (all of them if `full`).
-    fn upload_rows(&mut self, gpu: &Gpu, buf: &CellBuffer, full: bool) -> UploadStats {
+    /// Upload rows of `band` that changed since its last frame (all of them if `full`).
+    fn upload_rows(&mut self, gpu: &Gpu, band: usize, buf: &CellBuffer, full: bool) -> UploadStats {
         let size = buf.size();
-        let storage = self.storage.as_ref().expect("allocated above");
+        let b = &self.bands[band];
+        let storage = b.storage.as_ref().expect("allocated above");
         let row_bytes = usize::from(size.w) * std::mem::size_of::<CellGpu>();
         let mut stats = UploadStats {
             full,
             ..Default::default()
         };
-        let prev = self.prev.as_ref();
+        let prev = b.prev.as_ref();
         let changed = |y: u16| full || prev.is_some_and(|p| p.row(y) != buf.row(y));
         // runs of consecutive changed rows go up in one write
         let mut y = 0;
@@ -385,45 +426,78 @@ impl CellPass {
         stats
     }
 
-    /// Upload what changed since the last frame, new glyphs, and the layout.
-    pub fn prepare(&mut self, gpu: &Gpu, buf: &CellBuffer, layout: Layout) {
+    /// Glyph-cache flushes so far. If this changes while a frame's bands are being prepared,
+    /// bands prepared earlier hold stale glyph codes and must be prepared again.
+    pub fn flushes(&self) -> u64 {
+        self.glyphs.flushes()
+    }
+
+    /// Prepare `band` to show `buf`: upload changed rows, new glyphs and the layout.
+    /// `transparent` makes cells without a background see-through (for bands drawn over
+    /// pixel graphics).
+    pub fn prepare_band(
+        &mut self,
+        gpu: &Gpu,
+        band: usize,
+        buf: &CellBuffer,
+        layout: Layout,
+        transparent: bool,
+    ) {
         let size = buf.size();
-        self.ensure_capacity(gpu, size.area().max(1));
+        self.ensure_band(gpu, band);
+        self.ensure_capacity(gpu, band, size.area().max(1));
         self.glyphs.configure(self.font_px, layout.cell);
-        let mut full =
-            self.glyphs.take_flushed() || self.prev.as_ref().is_none_or(|p| p.size() != size);
-        let mut stats = self.upload_rows(gpu, buf, full);
         if self.glyphs.take_flushed() {
-            // the atlas filled up mid-frame: codes packed earlier are stale, so repack it all
+            self.invalidate();
+        }
+        let b = &self.bands[band];
+        let mut full = b.prev.as_ref().is_none_or(|p| p.size() != size);
+        let mut stats = self.upload_rows(gpu, band, buf, full);
+        if self.glyphs.take_flushed() {
+            // the atlas filled up mid-band: codes packed earlier are stale, so repack it all
+            self.invalidate();
             full = true;
-            stats = self.upload_rows(gpu, buf, full);
+            stats = self.upload_rows(gpu, band, buf, full);
         }
         stats.full = full;
         stats.atlas_bytes = self.textures.sync(gpu, &mut self.glyphs);
-        self.ensure_bind_group(gpu);
+        self.ensure_bind_group(gpu, band);
         let u = Uniforms {
             cell: [layout.cell.0 as f32, layout.cell.1 as f32],
             origin: [layout.origin.0 as f32, layout.origin.1 as f32],
             grid: [u32::from(size.w), u32::from(size.h)],
             margin: rgb_u32(DEFAULT_BG),
             contrast: TEXT_CONTRAST,
+            transparent: u32::from(transparent),
+            _pad: [0; 3],
         };
+        let b = &mut self.bands[band];
         gpu.queue
-            .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
-        match &mut self.prev {
+            .write_buffer(&b.uniforms, 0, bytemuck::bytes_of(&u));
+        match &mut b.prev {
             Some(p) if p.size() == size => p.clone_from(buf),
-            _ => self.prev = Some(buf.clone()),
+            _ => b.prev = Some(buf.clone()),
         }
-        self.last = stats;
+        b.last = stats;
     }
 
-    /// Record the draw.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if let Some(bg) = &self.bind_group {
+    /// Record `band`'s draw.
+    pub fn draw_band(&self, band: usize, pass: &mut wgpu::RenderPass<'_>) {
+        if let Some(bg) = self.bands.get(band).and_then(|b| b.bind_group.as_ref()) {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, bg, &[]);
             pass.draw(0..3, 0..1);
         }
+    }
+
+    /// Upload what changed since the last frame, new glyphs, and the layout (band 0, opaque).
+    pub fn prepare(&mut self, gpu: &Gpu, buf: &CellBuffer, layout: Layout) {
+        self.prepare_band(gpu, 0, buf, layout, false);
+    }
+
+    /// Record the draw (band 0).
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_band(0, pass);
     }
 
     /// Render `buf` into `target` (a whole frame: prepare, draw, submit).

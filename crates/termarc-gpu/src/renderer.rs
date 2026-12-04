@@ -1,0 +1,215 @@
+//! [`FrameRenderer`]: a whole [`Frame`] on the GPU (cell bands, shapes, points and images,
+//! in z order) in one render pass.
+
+use std::ops::Range;
+
+use termarc_render::{CellBuffer, DrawCmd, Frame};
+
+use crate::cells::{CellPass, DEFAULT_BG, Layout, UploadStats};
+use crate::device::{Gpu, srgb_to_linear_color};
+use crate::font::Fonts;
+use crate::frame::{Band, bands};
+use crate::images::{ImageInst, ImagePass, ImageUploads, image_inst};
+use crate::shapes::{Placement, Prim, ShapePass, push_cmd};
+
+/// One step of the draw plan, in order.
+#[derive(Clone, Debug, PartialEq)]
+enum Step {
+    Cells(usize),
+    Shapes(Range<u32>),
+    Image { inst: u32, id: u64 },
+}
+
+/// What the last frame did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameStats {
+    /// Bands (cell runs and pixel runs).
+    pub bands: usize,
+    /// Cell bands.
+    pub cell_bands: usize,
+    /// Shape and point primitives.
+    pub prims: usize,
+    /// Image draws.
+    pub images: usize,
+    /// Draw calls.
+    pub draws: usize,
+    /// Upload stats of the first cell band.
+    pub cells: UploadStats,
+    /// Image uploads.
+    pub image_uploads: ImageUploads,
+}
+
+/// Draws whole frames.
+pub struct FrameRenderer {
+    cells: CellPass,
+    shapes: ShapePass,
+    images: ImagePass,
+    buffers: Vec<CellBuffer>,
+    prims: Vec<Prim>,
+    verts: Vec<[f32; 2]>,
+    insts: Vec<ImageInst>,
+    plan: Vec<Step>,
+}
+
+impl FrameRenderer {
+    /// A renderer for targets of `format`, drawing glyphs from `fonts` at `font_px` pixels
+    /// per em.
+    pub fn new(
+        gpu: &Gpu,
+        format: wgpu::TextureFormat,
+        fonts: Fonts,
+        font_px: f32,
+    ) -> FrameRenderer {
+        FrameRenderer {
+            cells: CellPass::new(gpu, format, fonts, font_px),
+            shapes: ShapePass::new(gpu, format),
+            images: ImagePass::new(gpu, format),
+            buffers: Vec::new(),
+            prims: Vec::new(),
+            verts: Vec::new(),
+            insts: Vec::new(),
+            plan: Vec::new(),
+        }
+    }
+
+    /// The cell renderer (glyph cache, font size).
+    pub fn cells(&mut self) -> &mut CellPass {
+        &mut self.cells
+    }
+
+    /// Forget previous frames: everything is uploaded again.
+    pub fn invalidate(&mut self) {
+        self.cells.invalidate();
+    }
+
+    /// Image textures currently held.
+    pub fn image_textures(&self) -> usize {
+        self.images.texture_count()
+    }
+
+    /// Upload everything `frame` needs and plan its draws.
+    pub fn prepare(&mut self, gpu: &Gpu, frame: &Frame, layout: Layout) -> FrameStats {
+        let bands = bands(frame);
+        self.images.begin_frame();
+        let mut stats = FrameStats {
+            bands: bands.len(),
+            ..Default::default()
+        };
+        // a glyph-cache flush while preparing a later band makes earlier bands' glyph codes
+        // stale: prepare them all again (the second time everything fits)
+        for _ in 0..2 {
+            let flushes = self.cells.flushes();
+            self.plan.clear();
+            self.prims.clear();
+            self.verts.clear();
+            self.insts.clear();
+            stats.image_uploads = ImageUploads::default();
+            let mut cell_band = 0;
+            for (i, band) in bands.iter().enumerate() {
+                match band {
+                    Band::Cells(c) => {
+                        if self.buffers.len() <= cell_band {
+                            self.buffers.push(CellBuffer::new(frame.size()));
+                        }
+                        let buf = &mut self.buffers[cell_band];
+                        buf.render(c.frame());
+                        self.cells.prepare_band(gpu, cell_band, buf, layout, i > 0);
+                        if cell_band == 0 {
+                            stats.cells = self.cells.last_upload();
+                        }
+                        self.plan.push(Step::Cells(cell_band));
+                        cell_band += 1;
+                    }
+                    Band::Pixels(items) => {
+                        for item in items {
+                            let at = Placement::of(item.layer, &layout, frame.size());
+                            if let DrawCmd::Image {
+                                image,
+                                dest,
+                                src,
+                                sampling,
+                                ..
+                            } = item.cmd
+                            {
+                                self.images.sync(gpu, image, &mut stats.image_uploads);
+                                self.plan.push(Step::Image {
+                                    inst: self.insts.len() as u32,
+                                    id: image.id(),
+                                });
+                                self.insts
+                                    .push(image_inst(image, *dest, *src, *sampling, &at));
+                                continue;
+                            }
+                            let start = self.prims.len() as u32;
+                            if push_cmd(item.cmd, &at, &mut self.prims, &mut self.verts) == 0 {
+                                continue;
+                            }
+                            let end = self.prims.len() as u32;
+                            match self.plan.last_mut() {
+                                Some(Step::Shapes(r)) if r.end == start => r.end = end,
+                                _ => self.plan.push(Step::Shapes(start..end)),
+                            }
+                        }
+                    }
+                }
+            }
+            stats.cell_bands = cell_band;
+            if self.cells.flushes() == flushes {
+                break;
+            }
+        }
+        self.shapes
+            .prepare(gpu, layout.target, &self.prims, &self.verts);
+        self.images.prepare(gpu, layout.target, &self.insts);
+        stats.prims = self.prims.len();
+        stats.images = self.insts.len();
+        stats.draws = self.plan.len();
+        stats
+    }
+
+    /// Record the planned draws.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        for step in &self.plan {
+            match step {
+                Step::Cells(band) => self.cells.draw_band(*band, pass),
+                Step::Shapes(r) => self.shapes.draw(pass, r.clone()),
+                Step::Image { inst, id } => self.images.draw(pass, *inst, *id),
+            }
+        }
+    }
+
+    /// Prepare and draw `frame` into `target`, cleared to the default background first.
+    pub fn render_to(
+        &mut self,
+        gpu: &Gpu,
+        frame: &Frame,
+        layout: Layout,
+        target: &wgpu::TextureView,
+    ) -> FrameStats {
+        let stats = self.prepare(gpu, frame, layout);
+        let (r, g, b) = DEFAULT_BG;
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("frame"),
+            });
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("frame"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(srgb_to_linear_color([r, g, b, 255])),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            self.draw(&mut pass);
+        }
+        gpu.queue.submit([enc.finish()]);
+        stats
+    }
+}

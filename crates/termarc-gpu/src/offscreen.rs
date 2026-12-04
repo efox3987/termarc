@@ -13,9 +13,10 @@ use termarc_render::{
     RenderBackend,
 };
 
-use crate::cells::{CellPass, Layout};
+use crate::cells::Layout;
 use crate::device::{Gpu, Offscreen, TARGET_FORMAT};
 use crate::font::{Fonts, cell_metrics};
+use crate::renderer::{FrameRenderer, FrameStats};
 
 /// One rendered frame: tightly packed sRGB RGBA8 rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,7 +33,9 @@ pub struct Image {
 pub struct OffscreenBackend {
     gpu: &'static Gpu,
     inner: HeadlessBackend,
-    pass: CellPass,
+    renderer: FrameRenderer,
+    scene: Frame,
+    stats: FrameStats,
     cell: (u32, u32),
     target: Option<Offscreen>,
     last: Option<Image>,
@@ -55,7 +58,9 @@ impl OffscreenBackend {
         OffscreenBackend {
             gpu,
             inner: HeadlessBackend::new(w, h),
-            pass: CellPass::new(gpu, TARGET_FORMAT, Fonts::bundled_only(), font_px),
+            renderer: FrameRenderer::new(gpu, TARGET_FORMAT, Fonts::bundled_only(), font_px),
+            scene: Frame::default(),
+            stats: FrameStats::default(),
             cell: (m.width, m.height),
             target: None,
             last: None,
@@ -134,8 +139,35 @@ impl OffscreenBackend {
         Image {
             width: px.0,
             height: px.1,
-            rgba: crate::reference::render(buf, layout, self.pass.glyphs()),
+            rgba: crate::reference::render(buf, layout, self.renderer.cells().glyphs()),
         }
+    }
+
+    /// Render the last presented frame (cells and pixel graphics) with the CPU reference.
+    pub fn reference_scene(&mut self) -> Image {
+        let size = self.scene.size();
+        let px = (
+            u32::from(size.w) * self.cell.0,
+            u32::from(size.h) * self.cell.1,
+        );
+        let layout = Layout::centred(size, self.cell, px);
+        let rgba =
+            crate::reference::render_frame(&self.scene, layout, self.renderer.cells().glyphs());
+        Image {
+            width: px.0,
+            height: px.1,
+            rgba,
+        }
+    }
+
+    /// The last presented frame.
+    pub fn last_scene(&self) -> &Frame {
+        &self.scene
+    }
+
+    /// What the renderer did for the last frame.
+    pub fn stats(&self) -> FrameStats {
+        self.stats
     }
 }
 
@@ -166,8 +198,10 @@ impl RenderBackend for OffscreenBackend {
             self.target = Some(Offscreen::new(self.gpu, w, h));
         }
         let target = self.target.as_ref().expect("created above");
-        let buf = self.inner.last_frame();
-        self.pass.render_to(self.gpu, buf, layout, &target.view);
+        self.stats = self
+            .renderer
+            .render_to(self.gpu, frame, layout, &target.view);
+        self.scene.clone_from(frame);
         let image = Image {
             width: target.width,
             height: target.height,
@@ -182,7 +216,7 @@ impl RenderBackend for OffscreenBackend {
 
     fn invalidate(&mut self) {
         self.inner.invalidate();
-        self.pass.invalidate();
+        self.renderer.invalidate();
     }
 }
 

@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use termarc_core::{Error, Result, Size};
 use termarc_input::{InputEvent, Modifiers, MouseButton};
 use termarc_render::{
-    Backend, BackendRequest, Capabilities, CellBuffer, ColorDepth, EventLoopDriver, Frame,
-    FrameDue, InputBackend, RenderBackend, Steppable,
+    Backend, BackendRequest, Capabilities, ColorDepth, EventLoopDriver, Frame, FrameDue,
+    InputBackend, RenderBackend, Steppable,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
@@ -28,10 +28,11 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
-use crate::cells::{CellPass, Layout};
+use crate::cells::Layout;
 use crate::device::Gpu;
 use crate::font::{Fonts, cell_metrics};
 use crate::input::{MouseTracker, cell_at, translate_key};
+use crate::renderer::FrameRenderer;
 
 /// How the window starts out.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,8 +65,7 @@ struct Surfaced {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     gpu: Gpu,
-    cells: CellPass,
-    buffer: CellBuffer,
+    renderer: FrameRenderer,
 }
 
 /// Everything shared between the backend (owned by the engine) and the driver (owning the
@@ -185,14 +185,13 @@ impl WinState {
         surface.configure(&gpu.device, &config);
         log::info!("termarc-gpu: {} → {:?}", gpu.describe(), config.format);
         let font_px = self.opts.font_size * window.scale_factor() as f32;
-        let cells = CellPass::new(&gpu, config.format, Fonts::new(), font_px);
+        let renderer = FrameRenderer::new(&gpu, config.format, Fonts::new(), font_px);
         self.surfaced = Some(Surfaced {
             window,
             surface,
             config,
             gpu,
-            cells,
-            buffer: CellBuffer::new(self.cells),
+            renderer,
         });
         self.resize(px);
         Ok(())
@@ -217,7 +216,7 @@ impl WinState {
                 // glyphs are re-rasterised at the new size
                 let font_px = self.font_px();
                 if let Some(s) = &mut self.surfaced {
-                    s.cells.set_font_px(font_px);
+                    s.renderer.cells().set_font_px(font_px);
                     let px = s.window.inner_size();
                     self.resize(px);
                 }
@@ -442,13 +441,12 @@ impl RenderBackend for GpuBackend {
         if s.config.width == 0 || s.config.height == 0 {
             return Ok(()); // minimised
         }
-        s.buffer.render(frame);
         let texture = match s.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 s.surface.configure(&s.gpu.device, &s.config);
-                s.cells.invalidate();
+                s.renderer.invalidate();
                 return Ok(());
             }
             _ => return Ok(()),
@@ -457,11 +455,11 @@ impl RenderBackend for GpuBackend {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         let layout = Layout::centred(
-            s.buffer.size(),
+            frame.size(),
             (cw as u32, ch as u32),
             (s.config.width, s.config.height),
         );
-        s.cells.render_to(&s.gpu, &s.buffer, layout, &view);
+        s.renderer.render_to(&s.gpu, frame, layout, &view);
         s.window.pre_present_notify();
         s.gpu.queue.present(texture);
         Ok(())
@@ -469,7 +467,7 @@ impl RenderBackend for GpuBackend {
 
     fn invalidate(&mut self) {
         if let Some(s) = &mut self.state.borrow_mut().surfaced {
-            s.cells.invalidate();
+            s.renderer.invalidate();
         }
     }
 }

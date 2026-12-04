@@ -5,8 +5,8 @@ use proptest::prelude::*;
 use termarc_core::{Attrs, Color, Glyph, Point, Size};
 use termarc_gpu::atlas::{GLYPH_ATLAS, Glyphs};
 use termarc_gpu::cells::{
-    self, CellGpu, CellPass, DEFAULT_BG, DEFAULT_FG, FLAG_DIM, FLAG_REVERSE, FLAG_UNDERLINE,
-    FLAG_WIDE_LEFT, FLAG_WIDE_RIGHT, Layout,
+    self, CellGpu, CellPass, DEFAULT_BG, DEFAULT_FG, FLAG_DIM, FLAG_NO_BG, FLAG_REVERSE,
+    FLAG_UNDERLINE, FLAG_WIDE_LEFT, FLAG_WIDE_RIGHT, Layout,
 };
 use termarc_gpu::device::{self, Gpu, Offscreen, TARGET_FORMAT};
 use termarc_gpu::font::Fonts;
@@ -35,16 +35,23 @@ fn packing_resolves_colours_and_flags() {
         0,
         "a visible glyph gets an atlas slot"
     );
-    assert_eq!((c.fg, c.bg, c.flags), (rgb(DEFAULT_FG), rgb(DEFAULT_BG), 0));
+    // no background of its own: the default colour, and see-through over pixel graphics
+    assert_eq!(
+        (c.fg, c.bg, c.flags),
+        (rgb(DEFAULT_FG), rgb(DEFAULT_BG), FLAG_NO_BG)
+    );
     let c = pack1(
         Glyph::new(' ')
             .fg(Color::rgb(1, 2, 3))
             .bg(Color::rgb(4, 5, 6)),
     );
-    assert_eq!((c.glyph, c.fg, c.bg), (0, 0x010203, 0x040506));
+    assert_eq!((c.glyph, c.fg, c.bg, c.flags), (0, 0x010203, 0x040506, 0));
     let all = Attrs::REVERSE | Attrs::DIM | Attrs::UNDERLINE;
     let c = pack1(Glyph::new('x').attrs(all));
-    assert_eq!(c.flags, FLAG_REVERSE | FLAG_DIM | FLAG_UNDERLINE);
+    assert_eq!(
+        c.flags,
+        FLAG_REVERSE | FLAG_DIM | FLAG_UNDERLINE | FLAG_NO_BG
+    );
     // bold beats dim, as on the terminal
     let c = pack1(Glyph::new('x').attrs(Attrs::DIM | Attrs::BOLD));
     assert_eq!(c.flags & FLAG_DIM, 0);
@@ -63,7 +70,7 @@ fn wide_glyphs_share_one_double_width_slot() {
         row[2].glyph, row[1].glyph,
         "the right half draws from the same slot"
     );
-    assert_eq!(row[0].flags | row[3].flags, 0);
+    assert_eq!(row[0].flags | row[3].flags, FLAG_NO_BG);
 }
 
 #[test]

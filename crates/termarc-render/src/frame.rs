@@ -102,6 +102,19 @@ pub struct Layer {
     pub cmds: Vec<DrawCmd>,
 }
 
+impl Layer {
+    /// This layer's settings (z, clip, offset, pixel space) with no commands.
+    pub fn clone_settings(&self) -> Layer {
+        Layer {
+            z: self.z,
+            clip: self.clip,
+            offset: self.offset,
+            space: self.space,
+            cmds: Vec::new(),
+        }
+    }
+}
+
 /// Everything to be drawn this frame. Filled by game systems, consumed by a backend.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Frame {
@@ -174,6 +187,16 @@ impl Frame {
     #[cfg(test)]
     pub(crate) fn layers_mut_for_test(&mut self) -> &mut Vec<Layer> {
         &mut self.layers
+    }
+
+    /// Add a fully specified layer (z, clip, offset, pixel space, commands).
+    pub fn add_layer(&mut self, layer: Layer) -> LayerMut<'_> {
+        self.push_layer(layer)
+    }
+
+    /// The most recently added layer, to keep adding to it.
+    pub fn last_layer(&mut self) -> Option<LayerMut<'_>> {
+        self.layers.last_mut().map(|layer| LayerMut { layer })
     }
 
     fn push_layer(&mut self, layer: Layer) -> LayerMut<'_> {

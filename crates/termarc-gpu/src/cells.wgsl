@@ -17,6 +17,11 @@ struct Uniforms {
     margin: u32,
     // coverage curve exponent (TEXT_CONTRAST)
     contrast: f32,
+    // 1: cells without a background are see-through (bands drawn over pixel graphics)
+    transparent: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -28,6 +33,7 @@ const FLAG_REVERSE: u32 = 1u;
 const FLAG_DIM: u32 = 2u;
 const FLAG_UNDERLINE: u32 = 4u;
 const FLAG_WIDE_RIGHT: u32 = 16u;
+const FLAG_NO_BG: u32 = 32u;
 
 const GLYPH_ATLAS: u32 = 0x20000000u;
 const GLYPH_COLOUR: u32 = 0x40000000u;
@@ -65,11 +71,20 @@ fn underline(flags: u32, local: vec2<f32>) -> f32 {
     return 0.0;
 }
 
+// `c` over premultiplied `acc` with coverage `a`.
+fn over(acc: vec4<f32>, c: vec3<f32>, a: f32) -> vec4<f32> {
+    return vec4<f32>(c * a + acc.rgb * (1.0 - a), a + acc.a * (1.0 - a));
+}
+
+// Output is premultiplied: opaque cells have alpha 1, so this equals mixing bg and fg.
 @fragment
 fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let p = pos.xy - u.origin;
     let size = vec2<f32>(u.grid) * u.cell;
     if p.x < 0.0 || p.y < 0.0 || p.x >= size.x || p.y >= size.y {
+        if u.transparent != 0u {
+            return vec4<f32>(0.0);
+        }
         return vec4<f32>(unpack(u.margin), 1.0);
     }
     let cell = vec2<u32>(floor(p / u.cell));
@@ -85,11 +100,15 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (c.w & FLAG_DIM) != 0u {
         fg = mix(bg, fg, 0.6);
     }
-    var col = bg;
+    var bga = 1.0;
+    if u.transparent != 0u && (c.w & FLAG_NO_BG) != 0u && (c.w & FLAG_REVERSE) == 0u {
+        bga = 0.0;
+    }
+    var acc = vec4<f32>(bg * bga, bga);
     if (c.x & GLYPH_PROCEDURAL) != 0u {
         let lp = vec2<u32>(floor(local));
         let n = proc_coverage(c.x & 0x1fffffu, u32(u.cell.x), u32(u.cell.y), lp.x, lp.y);
-        col = mix(bg, fg, f32(n) / 16.0);
+        acc = over(acc, fg, f32(n) / 16.0);
     } else if (c.x & GLYPH_ATLAS) != 0u {
         var texel = vec2<i32>(i32(c.x & 0x1fffu), i32((c.x >> 13u) & 0x1fffu)) + vec2<i32>(floor(local));
         if (c.w & FLAG_WIDE_RIGHT) != 0u {
@@ -97,12 +116,11 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         if (c.x & GLYPH_COLOUR) != 0u {
             let ink = textureLoad(colour_atlas, texel, 0);
-            col = mix(bg, ink.rgb, ink.a);
+            acc = over(acc, ink.rgb, ink.a);
         } else {
             let a = textureLoad(mask_atlas, texel, 0).r;
-            col = mix(bg, fg, 1.0 - pow(1.0 - a, u.contrast));
+            acc = over(acc, fg, 1.0 - pow(1.0 - a, u.contrast));
         }
     }
-    col = mix(col, fg, underline(c.w, local));
-    return vec4<f32>(col, 1.0);
+    return over(acc, fg, underline(c.w, local));
 }
