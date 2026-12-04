@@ -1,0 +1,16 @@
+[package]
+name = "hollowreach"
+description = "Hollowreach: an original souls-like horde-survivor in 3D, termarc's stress test (terminal and GPU)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+termarc = { path = "../../crates/termarc", features = ["gpu"] }
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

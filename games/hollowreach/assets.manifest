@@ -1,0 +1,56 @@
+# Hollowreach asset manifest. Every asset is CC0 (public domain).
+# Binaries are not committed: `python3 games/hollowreach/scripts/fetch_assets.py` downloads them
+# into games/hollowreach/assets/ (gitignored) and checks them against assets.lock.
+# Without assets the game runs on procedural stand-ins (tests and CI always do).
+#
+# kind      id                      use
+# -- Poly Haven (https://polyhaven.com, CC0) --------------------------------------------------
+texture   castle_brick_07           cloister walls
+texture   church_bricks_03          chapel walls, arches
+texture   monastery_stone_floor     cloister floor
+texture   mossy_stone_wall          ruined outer walls
+texture   cobblestone_floor_04      courtyards
+texture   dark_wooden_planks        scaffolds, doors
+texture   brown_mud_leaves_01       graveyard ground
+texture   dark_rock                 sinkhole walls
+texture   metal_grate_rusty         foundry walkways
+texture   green_metal_rust          foundry machinery
+texture   factory_brick             foundry walls
+texture   concrete_floor_damaged_01 foundry floor
+hdri      abandoned_church          cloister interiors (lighting)
+hdri      bellapais_abbey_ruins     cloister courtyards
+hdri      roofless_ruins            boss arena (Mother Mound)
+hdri      rogland_moonlit_night     moonlit sky
+hdri      castle_zavelstein_cellar  foundry interiors
+model     gothic_statue             cloister statues (some Bloom-grown)
+model     large_castle_door         gates
+model     large_iron_gate           arena gates
+model     brass_candleholders       altar candles (lights)
+model     wooden_candlestick        candles (lights)
+model     vintage_oil_lamp          Bram's lantern
+model     Lantern_01                hanging lanterns (lights)
+model     treasure_chest            chests
+model     rock_moss_set_01          rubble, cover
+model     boulder_01                sinkhole rocks
+model     dead_tree_trunk           graveyard trees
+model     root_cluster_01           Bloom growths
+model     root_cluster_02           Bloom growths
+model     single_root               Bloom tendrils
+model     wooden_crate_01           clutter
+model     Barrel_01                 clutter
+model     wine_barrel_01            cellars
+model     stone_fire_pit            shrines
+model     marble_bust_01            shrines
+model     Chandelier_01             chapel chandeliers
+model     caged_hanging_light       foundry lights
+model     overhead_crane            foundry set piece
+model     modular_industrial_pipes_01 foundry pipes
+model     ornate_war_hammer         Oda's hammer
+model     kite_shield               husk shields
+model     ornate_medieval_mace      husk weapons
+model     antique_estoc             husk weapons
+model     wooden_axe                husk weapons
+# -- Quaternius (https://quaternius.com, CC0) -- manual download (itch.io asks free/paid) -----
+# Put the free ("Standard") glTF exports in assets/quaternius/:
+manual    quaternius/universal-base-characters   rigged humanoids: the Pilgrims, the dead
+manual    quaternius/universal-animation-library humanoid animations (same rig)
