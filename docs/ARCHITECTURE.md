@@ -12,8 +12,12 @@
  termarc-ecs   termarc-render ── backend traits (RenderBackend, InputBackend, Backend) + HeadlessBackend
    │             │      ▲
  termarc-core  termarc-input   termarc-term (crossterm)  ← the only crate that knows about a terminal
- termarc-grid (algorithms; depends only on core)
+ termarc-grid (algorithms; depends only on core)        termarc-gpu (wgpu + winit) ← the only crate that knows about a GPU
+ termarc-light (2D ray-traced lighting), termarc-raycast (3D grid caster): CPU references, used by render
 ```
+
+`scripts/ci.sh` fails if crossterm, wgpu or winit appear in the dependency tree of any engine crate
+other than their own backend.
 
 ## Decoupling: extract → command list → backend present
 
@@ -168,3 +172,119 @@ Bottom state `Playing` with `Inventory`, `Targeting`, `Help`, `Dead`, `Victory` 
 `EnergyScheduler<Entity>`: the player's action spends energy, then monsters act until the player is ready
 again — all within one frame. Monsters chase on a Dijkstra map; FOV is symmetric shadowcasting, so
 "monster sees player" == "player sees monster".
+
+## Pixel graphics, lighting and the 3D view (`termarc-render`)
+
+Beyond cells, a layer can hold:
+- shapes: lines, polylines, circles, discs, rects, rounded rects, polygons
+- point batches
+- images
+- a `Light` scene
+- a `GridView` (a first-person view of a grid world)
+
+Each of these is plain data. The heavy shared things are versioned handles with change
+tracking (`Image`, `Occluders`, `GridWorld`, `TextureSet`): a backend remembers the version it
+last saw and uploads only the region changed since then.
+
+`Capabilities::pixels` says whether a backend draws pixels. When it doesn't, the shared
+rasteriser falls back:
+- shapes and images become Braille or half-blocks, per the layer's `PixelFallback`
+- light becomes a CPU light map at cell resolution, multiplied into fg/bg and quantised to 32
+  levels so slow flicker doesn't flood the terminal
+- a `GridView` becomes the CPU caster drawn in half-blocks
+
+A game can also branch on `pixels` to keep a hand-tuned terminal look. Cavefall does this.
+
+### `termarc-light`: 2D ray-traced lighting
+
+For each texel and each light in range, rays go to points on the light's disc, using a fixed
+16-sample blue-noise pattern rotated per texel by a hash. Each ray walks the occluder grid
+exactly (`Walk`).
+- **Symmetric walks:** a step compares cross-multiplied distances to the next boundaries,
+  recomputed from the start, so A→B and B→A cross the same cells.
+- **Corners:** a ray through a corner is blocked only when both side cells block.
+- **Adaptive sampling:** 2 rays first; if they agree, the texel is fully lit or shadowed.
+  Otherwise all 16 are traced (the penumbra).
+- **Falloff:** inverse-square, windowed to zero at the radius, times an optional cone.
+
+Rows are traced in parallel, dealt round-robin to threads.
+
+### `termarc-raycast`: the grid-world caster
+
+A per-pixel ray walks a heightfield grid. Each cell has:
+- floor and ceiling heights
+- wall, floor and ceiling textures
+- a door that rises into the ceiling
+- a sky flag
+
+Sprites are camera-facing billboards, depth-tested against the hit distance. Hit points get
+Lambert shading and soft shadow rays toward `Light3`s through the same traversal, then fog.
+`view_pixel` maps a pixel exactly as the GPU shader does. `cast` and `traverse` are public, so
+games use the renderer's own ray for hitscan and line of sight.
+
+## The GPU backend (`termarc-gpu`)
+
+**Loop.** winit runs inside the engine's loop: `GpuBackend::poll(timeout)` pumps the event loop
+(`pump_app_events`) and returns queued events, so pacing, replay and reactive mode are
+unchanged. The backend consumes F3, which toggles the timing overlay.
+
+**Frame plan.** `FrameRenderer::prepare` splits the frame into z-bands. Each run of cell-only
+layers is one band; pixel layers in between become steps:
+- **Cells:** full-screen triangle over a 16-byte-per-cell storage buffer. Only changed rows
+  are uploaded.
+- **Shapes and points:** instanced, with signed-distance anti-aliased edges. Polygons are
+  tessellated by lyon.
+- **Images:** a texture per image; only changed regions are uploaded.
+- **Light:** a compute pass with 8×8-tile light culling. It writes an RGBA16F map sized to the
+  occluder grid, composited by `2·src·dst` blending.
+- **Grid view:** a full-screen per-pixel caster with lighting, writing depth for the sprites.
+
+Everything is drawn in one render pass (plus the light compute pass) into an sRGB target.
+
+**Glyphs.**
+- Text is rasterised by swash on demand from the bundled JetBrains Mono, with system fallback
+  fonts.
+- Glyphs are packed into an atlas that grows, then evicts least-recently-used entries (never
+  the current frame's).
+- Braille, blocks, shades and box drawing are drawn procedurally in the shader, pixel-exact
+  and seamless.
+
+**Correctness.** `reference` is a CPU renderer with the same semantics. Every GPU feature is
+tested against it: at most 2/255 per channel, with at most 0.5% of pixels over that; exact
+for procedural glyphs.
+
+**Recovery.** When the surface is lost or outdated, the backend reconfigures it and
+`invalidate()`s, so the next frame re-uploads everything. Fault-injection tests check that
+recovery draws the same pixels as an uninterrupted renderer. They also cover:
+- resize storms
+- zero-size grids
+- font-size (scale-factor) changes mid-run
+
+**Timing.** `GpuTimer` reads timestamp queries back asynchronously. `examples/gpu_bench.rs`
+times the stress scenes against the targets.
+
+## Deepcore (`games/deepcore`)
+
+**Simulation.** A 60 Hz `FixedUpdate` with a seeded `GameRng`. `First` reads controls; mouse
+motion accumulates there until the next fixed step consumes it. Pieces:
+- **`world`:** kinematic circle movement (sub-stepped push-out, step-up 0.3, radius 0.25);
+  doors animate and block until open.
+- **`combat`:** hitscan with horizontal autoaim through `raycast::cast`, projectiles,
+  blasts that break cracked cells (bumping the world's version), and armour that takes a
+  third of damage.
+- **`enemies`:** one shared Dijkstra map from the player's cell. AI states are idle, alert
+  (sight or noise), hunt, attack, pain and death; `think` returns deeds that `game` applies.
+- **`progress`:** difficulty, scoring, the high-score file and the generated arena.
+
+**States.** `GameState`: Title → Playing ⇄ Paused → Dead / DeckClear / Victory.
+
+**Content.**
+- Six decks as text maps in `levels/`, each checked completable by a search that honours
+  keycards.
+- 16 procedural textures and SDF-painted sprites; no image files.
+
+**Rendering.** `view::grid_view` builds a `GridView` from the world each frame. The HUD is
+cells, so it is identical on both backends.
+
+**Determinism.** A bot soak checks invariants every frame and determinism across runs, and
+the headless and GPU backends must produce identical state checksums.

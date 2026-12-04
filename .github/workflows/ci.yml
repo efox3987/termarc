@@ -16,3 +16,13 @@ jobs:
         with: { components: "miri" }
       - uses: Swatinem/rust-cache@v2
       - run: rustup default stable && ./scripts/ci.sh
+  macos:
+    # builds everything and runs the GPU tests on Metal (hosted macOS runners have a GPU
+    # through Apple's paravirtual device; tests skip rather than fail if none is found)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --workspace --all-targets
+      - run: cargo test -p termarc-gpu -p deepcore
