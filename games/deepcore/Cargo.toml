@@ -1,0 +1,16 @@
+[package]
+name = "deepcore"
+description = "Deepcore: a first-person shooter in a drowned mining station, on termarc's grid-world caster (terminal and GPU)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+termarc = { path = "../../crates/termarc", features = ["gpu"] }
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true
