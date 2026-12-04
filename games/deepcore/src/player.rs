@@ -49,6 +49,8 @@ pub struct Player {
     pub prev: (Vec2, f32, f32),
     /// Reached the exit.
     pub exited: bool,
+    /// Health, armour and recovery.
+    pub vitals: crate::combat::Vitals,
 }
 
 impl Player {
@@ -67,6 +69,7 @@ impl Player {
             keys: [false; 3],
             prev: (pos, level.facing, EYE),
             exited: false,
+            vitals: crate::combat::Vitals::default(),
         }
     }
 
@@ -175,25 +178,6 @@ pub fn step(w: &mut World) {
             );
             (pos - q).length() < r
         });
-    }
-    // keycards are picked up by walking over them
-    let found: Vec<crate::level::Key> = w
-        .resource::<Deck>()
-        .level
-        .things
-        .iter()
-        .filter_map(|(t, at)| match t {
-            crate::level::Thing::Keycard(k) if !p.keys[*k as usize] => {
-                let c = Vec2::new(at.x as f32 + 0.5, at.y as f32 + 0.5);
-                ((c - p.pos).length() < 0.6).then_some(*k)
-            }
-            _ => None,
-        })
-        .collect();
-    for k in found {
-        p.keys[k as usize] = true;
-        w.resource_mut::<Toast>()
-            .show(format!("Picked up the {} keycard.", k.name()));
     }
     // the exit
     let here = p.pos.floor_point();

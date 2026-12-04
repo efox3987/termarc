@@ -7,8 +7,13 @@
 //! GPU. Gameplay runs at a fixed 60 Hz with seeded randomness, so `--record`/`--replay`
 //! reproduce a run exactly on either renderer.
 
+pub mod combat;
+pub mod enemies;
+pub mod game;
+pub mod items;
 pub mod level;
 pub mod player;
+pub mod sprites;
 pub mod textures;
 pub mod view;
 pub mod world;
@@ -26,6 +31,8 @@ pub enum GameState {
     Playing,
     /// Paused.
     Paused,
+    /// The player died.
+    Dead,
 }
 
 /// Actions.
@@ -55,6 +62,10 @@ pub enum Act {
     Confirm,
     /// Quit.
     Quit,
+    /// Select a weapon slot (0-based).
+    Weapon(u8),
+    /// The next weapon.
+    NextWeapon,
 }
 
 /// Key bindings. In a window, the mouse also turns and looks, and the left button fires.
@@ -80,6 +91,12 @@ pub fn actions() -> ActionMap<Act> {
         .with(KeyCode::Esc, Act::Pause)
         .with(KeyCode::Enter, Act::Confirm)
         .with('x', Act::Quit)
+        .with('1', Act::Weapon(0))
+        .with('2', Act::Weapon(1))
+        .with('3', Act::Weapon(2))
+        .with('4', Act::Weapon(3))
+        .with(KeyCode::Tab, Act::NextWeapon)
+        .with('z', Act::NextWeapon)
 }
 
 /// What the player asked for this frame (a resource), read by the fixed-step systems.
@@ -133,10 +150,33 @@ pub fn load_deck(w: &mut World, n: usize) {
 /// Load a parsed level as deck `n` (tests use their own maps).
 pub fn load_level(w: &mut World, level: level::Level, n: usize) {
     let world = world::build(&level);
-    let textures = TextureSet::new(textures::surfaces());
+    let mut tex = textures::surfaces();
+    tex.extend(sprites::all());
+    let textures = TextureSet::new(tex);
     let doors = Doors::of(&level);
-    // keycards belong to a deck: the player starts each one without
-    w.insert_resource(Player::at(&level));
+    let enemies = enemies::Enemies::of(&level);
+    let seed = w.get_resource::<GameConfig>().map_or(1, |c| c.seed);
+    // keycards belong to a deck: the player starts each one without; health, armour and
+    // weapons carry over
+    let mut player = Player::at(&level);
+    if let Some(old) = w.get_resource::<Player>()
+        && old.vitals.health > 0
+    {
+        player.vitals.health = old.vitals.health;
+        player.vitals.armour = old.vitals.armour;
+    }
+    if w.get_resource::<combat::Arsenal>().is_none() {
+        w.insert_resource(combat::Arsenal::default());
+    }
+    w.insert_resource(game::Tally {
+        total: enemies.0.len() as u32,
+        ..Default::default()
+    });
+    w.insert_resource(game::GameRng(Rng::with_stream(seed, n as u64)));
+    w.insert_resource(items::Pickups::of(&level));
+    w.insert_resource(combat::Shots::default());
+    w.insert_resource(enemies);
+    w.insert_resource(player);
     w.insert_resource(doors);
     w.insert_resource(Deck {
         n,
@@ -162,7 +202,13 @@ pub fn configure(app: App, seed: u64) -> App {
             Stage::FixedUpdate,
             player::step.run_if(in_state(GameState::Playing)),
         )
+        .with_system(
+            Stage::FixedUpdate,
+            game::step.run_if(in_state(GameState::Playing)),
+        )
         .with_system(Stage::Update, pause_input)
+        .with_system(Stage::Update, weapon_input)
+        .with_system(Stage::Update, dead_input.run_if(in_state(GameState::Dead)))
         .with_system(Stage::Update, grab_cursor)
         .with_system(Stage::Render, view::draw)
 }
@@ -214,9 +260,47 @@ fn pause_input(w: &mut World) {
         let next = match state {
             GameState::Playing => GameState::Paused,
             GameState::Paused => GameState::Playing,
+            GameState::Dead => return,
         };
         w.resource_mut::<NextState<GameState>>().set(next);
     }
+}
+
+fn weapon_input(w: &mut World) {
+    let acts = w.resource::<ActionState<Act>>();
+    let mut pick = None;
+    for a in acts.triggered() {
+        match a {
+            Act::Weapon(i) => pick = Some(usize::from(*i)),
+            Act::NextWeapon => pick = Some(usize::MAX),
+            _ => {}
+        }
+    }
+    drop(acts);
+    let Some(i) = pick else { return };
+    let mut a = w.resource_mut::<combat::Arsenal>();
+    let i = if i == usize::MAX {
+        a.next() as usize
+    } else {
+        i
+    };
+    a.select(i);
+}
+
+/// After dying: Enter restarts the deck (with full health and the starting kit).
+fn dead_input(w: &mut World) {
+    if !w
+        .resource::<ActionState<Act>>()
+        .just_triggered(Act::Confirm)
+    {
+        return;
+    }
+    let n = w.resource::<Deck>().n;
+    w.remove_resource::<Player>();
+    w.insert_resource(combat::Arsenal::default());
+    load_deck(w, n);
+    w.resource_mut::<NextState<GameState>>()
+        .set(GameState::Playing);
 }
 
 /// Hold the mouse while playing (in a window); let it go when paused.
@@ -249,9 +333,33 @@ pub fn checksum(w: &World) -> u64 {
             .f32(p.pitch)
             .u64(u64::from(p.keys[0]) | u64::from(p.keys[1]) << 1 | u64::from(p.keys[2]) << 2);
     }
+    if let Some(p) = w.get_resource::<Player>() {
+        h = h.u64(p.vitals.health as u64).u64(p.vitals.armour as u64);
+    }
     if let Some(d) = w.get_resource::<Doors>() {
         for door in &d.0 {
             h = h.f32(door.open);
+        }
+    }
+    if let Some(a) = w.get_resource::<combat::Arsenal>() {
+        for n in a.ammo {
+            h = h.u64(n as u64);
+        }
+        h = h.u64(a.current as u64);
+    }
+    if let Some(es) = w.get_resource::<enemies::Enemies>() {
+        for e in &es.0 {
+            h = h.f32(e.pos.x).f32(e.pos.y).u64(e.health as u64);
+        }
+    }
+    if let Some(s) = w.get_resource::<combat::Shots>() {
+        for p in &s.flying {
+            h = h.f32(p.pos.x).f32(p.pos.y).f32(p.pos.z);
+        }
+    }
+    if let Some(items) = w.get_resource::<items::Pickups>() {
+        for it in &items.0 {
+            h = h.u64(u64::from(it.taken));
         }
     }
     h.finish()

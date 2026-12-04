@@ -4,9 +4,13 @@
 use termarc::prelude::*;
 use termarc::render::raycast::{Fog, GridView, Light3, Sprite, Vec3, ViewCamera};
 
+use crate::combat::{Arsenal, Shot, Shots, Weapon};
+use crate::enemies::Enemies;
+use crate::game::Tally;
+use crate::items::{self, Pickups};
 use crate::level::{Key, Thing};
 use crate::player::Player;
-use crate::textures as tex;
+use crate::sprites::id;
 use crate::world::Deck;
 use crate::{GameState, Toast};
 
@@ -87,20 +91,107 @@ pub fn grid_view(w: &World, alpha: f32) -> GridView {
             .color(Color::rgb(200, 210, 255))
             .intensity(0.45),
     );
-    // keycards not yet taken
-    for (t, at) in &deck.level.things {
-        if let Thing::Keycard(k) = t
-            && !p.keys[*k as usize]
-        {
-            v.sprites.push(Sprite {
-                pos: Vec3::new(at.x as f32 + 0.5, at.y as f32 + 0.5, 0.15),
-                width: 0.35,
-                height: 0.3,
-                tex: tex::DOOR_KEY[*k as usize],
-                tint: Color::WHITE,
-                bright: true,
-            });
-        }
+    // creatures (hurt ones flash white for a moment)
+    for e in &w.resource::<Enemies>().0 {
+        let st = e.kind.stats();
+        let (wd, ht) = if e.alive() {
+            st.size
+        } else {
+            (st.size.0 * 1.1, st.size.1 * 0.5)
+        };
+        let flash = e.alive() && e.hurt < 0.08;
+        v.sprites.push(Sprite {
+            pos: Vec3::at(e.pos, e.z),
+            width: wd,
+            height: ht,
+            tex: e.frame(),
+            tint: if flash {
+                Color::rgb(255, 255, 255)
+            } else {
+                Color::rgb(235, 230, 225)
+            },
+            bright: flash,
+        });
+    }
+    // pickups bob gently
+    let t = w.resource::<Time>().elapsed.as_secs_f32();
+    for (i, it) in w
+        .resource::<Pickups>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| !i.taken)
+    {
+        let bob = 0.04 * (t * 2.5 + i as f32).sin();
+        let key = matches!(it.thing, Thing::Keycard(_));
+        v.sprites.push(Sprite {
+            pos: Vec3::at(it.pos, 0.02 + bob.max(0.0)),
+            width: 0.5,
+            height: 0.5,
+            tex: items::sprite(it.thing),
+            tint: Color::WHITE,
+            bright: key,
+        });
+    }
+    // projectiles and blasts glow
+    let shots = w.resource::<Shots>();
+    for s in &shots.flying {
+        let (tex, size, color) = match s.kind {
+            Shot::Acid => (id::ACID, 0.3, Color::rgb(150, 255, 80)),
+            Shot::Arc => (id::ARC, 0.22, Color::rgb(140, 200, 255)),
+            Shot::Charge => (id::CHARGE, 0.2, Color::rgb(255, 160, 80)),
+        };
+        v.sprites.push(Sprite {
+            pos: Vec3::new(s.pos.x, s.pos.y, s.pos.z - size / 2.0),
+            width: size,
+            height: size,
+            tex,
+            tint: Color::WHITE,
+            bright: true,
+        });
+        v.lights
+            .push(Light3::new(s.pos, 3.0).color(color).intensity(0.9));
+    }
+    for f in &shots.flashes {
+        let k = 1.0 - f.age / 0.5;
+        let size = f.radius * (0.5 + f.age * 1.5);
+        v.sprites.push(Sprite {
+            pos: Vec3::new(f.pos.x, f.pos.y, (f.pos.z - size / 2.0).max(0.0)),
+            width: size,
+            height: size,
+            tex: id::BLAST,
+            tint: Color::rgb(255, (200.0 * k) as u8 + 40, (120.0 * k) as u8),
+            bright: true,
+        });
+        v.lights.push(
+            Light3::new(f.pos + Vec3::new(0.0, 0.0, 0.3), 7.0)
+                .color(Color::rgb(255, 190, 110))
+                .intensity(3.0 * k * k)
+                .size(0.3),
+        );
+    }
+    drop(shots);
+    // the muzzle flash lights the room for a moment
+    let a = *w.resource::<Arsenal>();
+    if a.since_shot < 0.07 {
+        let color = if a.current == Weapon::ArcCutter {
+            Color::rgb(140, 200, 255)
+        } else {
+            Color::rgb(255, 210, 140)
+        };
+        v.lights.push(
+            Light3::new(Vec3::at(pos + p.forward() * 0.4, eye), 6.0)
+                .color(color)
+                .intensity(1.6),
+        );
+    }
+    // a hit tints everything red for a moment
+    let since = p.vitals.since_hit;
+    if since < 0.4 {
+        let k = 1.0 - since / 0.4;
+        let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * k) as u8;
+        v.ambient = Color::rgb(mix(46, 200), mix(46, 30), mix(56, 30));
+        v.fog.color = Color::rgb(mix(6, 90), 6, 10);
     }
     v
 }
@@ -118,6 +209,8 @@ pub fn draw(w: &mut World) {
         (d.level.name.clone(), d.n)
     };
     let p = *w.resource::<Player>();
+    let arsenal = *w.resource::<Arsenal>();
+    let tally = *w.resource::<Tally>();
     let toast = w.resource::<Toast>().clone();
     let mut frame = w.resource_mut::<Frame>();
     let (fw, vh) = (f32::from(size.w), f32::from(view_h));
@@ -152,6 +245,16 @@ pub fn draw(w: &mut World) {
             );
         }
     }
+    // the weapon in hand (shapes: real pixels on the GPU, half-blocks in a terminal)
+    if view_h > 4 && size.w > 10 {
+        draw_weapon(
+            &mut frame,
+            arsenal,
+            p.bob,
+            p.vel.length(),
+            Vec2::new(fw / 2.0, vh),
+        );
+    }
     // HUD
     let mut l = frame.layer(5);
     let hud = Rect::new(0, i32::from(view_h), i32::from(size.w), i32::from(HUD_ROWS));
@@ -167,8 +270,28 @@ pub fn draw(w: &mut World) {
         l.text(Point::new(x, row), s, Style::fg(c).on(HUD_BG));
         x += s.chars().count() as i32;
     };
+    let health = p.vitals.health.max(0);
+    let hc = if health > 50 {
+        HUD_TEXT
+    } else if health > 25 {
+        Color::rgb(255, 200, 80)
+    } else {
+        Color::rgb(255, 80, 70)
+    };
     put(&mut l, "HEALTH ", HUD_DIM);
-    put(&mut l, "100", HUD_TEXT);
+    put(&mut l, &format!("{health:<3}"), hc);
+    put(&mut l, "  ARMOUR ", HUD_DIM);
+    put(
+        &mut l,
+        &format!("{:<3}", p.vitals.armour),
+        Color::rgb(140, 190, 255),
+    );
+    put(&mut l, &format!("  {} ", arsenal.current.name()), HUD_DIM);
+    put(
+        &mut l,
+        &format!("{}", arsenal.ammo[arsenal.current as usize]),
+        HUD_TEXT,
+    );
     put(&mut l, "   KEYS ", HUD_DIM);
     for k in Key::ALL {
         let held = p.keys[k as usize];
@@ -178,6 +301,11 @@ pub fn draw(w: &mut World) {
             if held { key_color(k) } else { HUD_DIM },
         );
     }
+    put(
+        &mut l,
+        &format!("  KILLS {}/{}", tally.kills, tally.total),
+        HUD_DIM,
+    );
     put(
         &mut l,
         &format!("  DECK {deck_n} · {}", name.to_uppercase()),
@@ -192,6 +320,15 @@ pub fn draw(w: &mut World) {
             Style::fg(Color::rgb(255, 230, 160)).on(Color::rgb(30, 24, 18)),
         );
     }
+    if state == GameState::Dead {
+        let t = " YOU DIED · Enter to try the deck again · x to quit ";
+        let tx = (i32::from(size.w) - t.chars().count() as i32).max(0) / 2;
+        l.text(
+            Point::new(tx, i32::from(view_h) / 2 - 2),
+            t,
+            Style::fg(Color::WHITE).on(Color::rgb(110, 20, 20)),
+        );
+    }
     if state == GameState::Paused {
         let t = " PAUSED · p to resume · x to quit ";
         let tx = (i32::from(size.w) - t.chars().count() as i32).max(0) / 2;
@@ -199,6 +336,77 @@ pub fn draw(w: &mut World) {
             Point::new(tx, i32::from(view_h) / 2 - 2),
             t,
             Style::fg(Color::WHITE).on(Color::rgb(40, 40, 60)),
+        );
+    }
+}
+
+/// Draw the weapon in hand at the bottom centre of the view (`base` in cells).
+fn draw_weapon(frame: &mut Frame, a: Arsenal, bob: f32, speed: f32, base: Vec2) {
+    let mut l = frame.layer(2);
+    l.pixel_space(PixelSpace::cells(PixelFallback::HalfBlock));
+    // sway with walking; kick back after a shot
+    let sway =
+        Vec2::new((bob * 0.5).sin() * 0.25, (bob.sin() * 0.12).abs()) * (speed / 4.0).min(1.0);
+    let kick = (1.0 - a.since_shot / 0.15).max(0.0);
+    // sized to the view: about a third of its height
+    let k = (base.y / 8.0).max(1.0);
+    let o = base + sway * k + Vec2::new(1.5 * k, 0.5 * kick * k);
+    let rect = |min: Vec2, max: Vec2, r: f32| Shape::Rect {
+        min,
+        max,
+        radius: r,
+        stroke: None,
+    };
+    let dark = Color::rgb(46, 48, 56);
+    let mid = Color::rgb(92, 96, 108);
+    let (len, wide, accent) = match a.current {
+        Weapon::Pistol => (2.2 * k, 0.55 * k, Color::rgb(200, 120, 60)),
+        Weapon::Scattergun => (2.6 * k, 0.8 * k, Color::rgb(160, 60, 40)),
+        Weapon::ArcCutter => (2.4 * k, 0.7 * k, Color::rgb(120, 200, 255)),
+        Weapon::Launcher => (2.5 * k, 0.95 * k, Color::rgb(255, 200, 60)),
+    };
+    // the barrel runs up into the view from the bottom
+    l.shape(
+        rect(o + Vec2::new(-wide, -len), o + Vec2::new(wide, 0.2), 0.2),
+        dark,
+    );
+    l.shape(
+        rect(
+            o + Vec2::new(-wide * 0.6, -len),
+            o + Vec2::new(wide * 0.6, -len * 0.4),
+            0.15,
+        ),
+        mid,
+    );
+    l.shape(
+        rect(
+            o + Vec2::new(-wide * 0.35, -len * 0.75),
+            o + Vec2::new(wide * 0.35, -len * 0.6),
+            0.1,
+        ),
+        accent,
+    );
+    if a.since_shot < 0.06 {
+        let tip = o + Vec2::new(0.0, -len - 0.4 * k);
+        let flash = if a.current == Weapon::ArcCutter {
+            Color::rgb(160, 220, 255)
+        } else {
+            Color::rgb(255, 220, 140)
+        };
+        l.shape_alpha(
+            Shape::Disc {
+                center: tip,
+                radius: 0.7 * k,
+            },
+            flash,
+            220,
+        );
+        l.shape(
+            Shape::Disc {
+                center: tip,
+                radius: 0.3 * k,
+            },
+            Color::rgb(255, 250, 230),
         );
     }
 }
