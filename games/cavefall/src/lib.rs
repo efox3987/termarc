@@ -7,6 +7,7 @@
 pub mod camera;
 pub mod charges;
 pub mod level;
+pub mod pixels;
 pub mod progress;
 pub mod rescue;
 pub mod ship;

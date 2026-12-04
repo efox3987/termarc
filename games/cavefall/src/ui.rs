@@ -60,6 +60,13 @@ pub fn draw(w: &mut World) {
     let cam = *w.resource::<Camera>();
     let origin = Vec2::new(cam.x as f32, cam.y as f32);
 
+    if w.get_resource::<Capabilities>().is_some_and(|c| c.pixels) {
+        crate::pixels::draw_world(w, size, view, cam, ship, alpha);
+        draw_hud(w, ship, size, origin, view);
+        draw_overlay(w, state, size);
+        return;
+    }
+
     let mut canvas = BrailleCanvas::new(size.w, size.h.saturating_sub(1));
     {
         let t = w.resource::<Terrain>();

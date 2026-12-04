@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 use termarc_core::{Point, Rng, Vec2};
-use termarc_render::{BrailleCanvas, HalfBlockCanvas};
+use termarc_render::{BrailleCanvas, HalfBlockCanvas, Points};
 
 use crate::ramp::ColorRamp;
 
@@ -328,6 +328,22 @@ impl Particles {
         }
     }
 
+    /// Every live particle as a [`Points`] batch (positions minus `origin`, interpolated by
+    /// `alpha`, coloured by their ramps), for backends that draw pixels.
+    pub fn to_points(&self, alpha: f32, origin: Vec2, size: f32) -> Points {
+        let a = alpha.clamp(0.0, 1.0);
+        let mut points = Points {
+            positions: Vec::with_capacity(self.live.len()),
+            colors: Vec::with_capacity(self.live.len()),
+            size,
+        };
+        for p in &self.live {
+            points.positions.push(p.prev.lerp(p.pos, a) - origin);
+            points.colors.push(self.ramp(p.ramp).sample(p.t()));
+        }
+        points
+    }
+
     /// Plot every particle as one half-block pixel.
     pub fn draw_half_blocks(&self, canvas: &mut HalfBlockCanvas, alpha: f32, origin: Vec2) {
         for p in &self.live {
@@ -344,6 +360,32 @@ mod tests {
     use termarc_core::Color;
 
     const DT: f32 = 1.0 / 60.0;
+
+    #[test]
+    fn to_points_matches_the_braille_positions_and_ramps() {
+        let (mut p, r) = pool();
+        one(
+            &mut p,
+            Vec2::new(4.0, 6.0),
+            Vec2::new(60.0, 0.0),
+            r,
+            OnHit::Pass,
+        );
+        one(&mut p, Vec2::new(10.0, 2.0), Vec2::ZERO, r, OnHit::Pass);
+        p.update(DT, |_| false);
+        let pts = p.to_points(0.5, Vec2::new(1.0, 1.0), 0.8);
+        assert_eq!(pts.positions.len(), 2);
+        assert_eq!(pts.colors.len(), 2);
+        assert_eq!(pts.size, 0.8);
+        // halfway between prev (4) and pos (5), minus the origin
+        assert!(
+            (pts.positions[0].x - 3.5).abs() < 1e-4,
+            "{:?}",
+            pts.positions[0]
+        );
+        assert_eq!(pts.positions[1], Vec2::new(9.0, 1.0));
+        assert!(pts.colors.iter().all(|c| *c == termarc_core::Color::WHITE));
+    }
 
     fn pool() -> (Particles, RampId) {
         let mut p = Particles::new(1000, 1);

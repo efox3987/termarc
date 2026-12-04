@@ -78,8 +78,9 @@ pub mod prelude {
         PhysicsPlugin, PhysicsSettings, RigidBody, Rubble, Terrain, Tile, blast, inertia,
     };
     pub use termarc_render::{
-        Backend, BackendRequest, BorderStyle, BrailleCanvas, Camera, CellBuffer, ColorDepth, Frame,
-        HalfBlockCanvas, HeadlessBackend, LayerMut, Line, Span, Style, ui,
+        Backend, BackendRequest, BorderStyle, BrailleCanvas, Camera, Cap, Capabilities, CellBuffer,
+        ColorDepth, Frame, HalfBlockCanvas, HeadlessBackend, Image, LayerMut, Line, PixelFallback,
+        PixelSpace, Points, Shape, Span, Style, ui,
     };
     #[cfg(feature = "term")]
     pub use termarc_term::TerminalBackend;

@@ -459,6 +459,8 @@ impl App {
             b.init()?;
             let size = b.size()?;
             self.world.resource_mut::<Viewport>().size = size;
+            // what the backend can do, for systems that draw differently with real pixels
+            self.world.insert_resource(b.capabilities());
             let mode = if b.capabilities().key_release {
                 HoldMode::Exact
             } else {

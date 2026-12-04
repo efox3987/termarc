@@ -27,8 +27,7 @@ fn runs_on_the_gpu_and_matches_the_reference() {
         app.step().unwrap();
         if i % 40 == 39 {
             let g = app.backend_mut::<OffscreenBackend>().unwrap();
-            let cells = g.last_frame().clone();
-            let want = g.reference(&cells);
+            let want = g.reference_scene();
             let got = g.last_image().unwrap();
             let d = reference::compare(&got.rgba, &want.rgba, 2);
             assert!(d.within(0.005), "frame {i}: {d:?}");
