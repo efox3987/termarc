@@ -453,7 +453,12 @@ fn draw_scene3d(
     let Some((gx, gy, w, h)) = crate::mesh::scene_grid(at, dest) else {
         return;
     };
-    let px = termarc_render::mesh::raster::render(scene, w, h);
+    // the GPU's order: HDR into an f16 target, then post-processing in the composite
+    let sh = termarc_render::mesh::Shading::of(scene, w, h);
+    let mut t = termarc_render::mesh::raster::Target::default();
+    termarc_render::mesh::raster::render_hdr(scene, &sh, w, h, &mut t, usize::MAX);
+    let mut px: Vec<[f32; 3]> = t.color.iter().map(|c| c.map(f16_round)).collect();
+    termarc_render::mesh::raster::finish(scene, w, h, &mut px);
     let (lo, hi) = crate::gridview::dest_px(at, dest);
     let (x0, x1, y0, y1) = canvas.span((lo.x, lo.y), (hi.x, hi.y));
     for y in y0..y1 {
@@ -466,7 +471,7 @@ fn draw_scene3d(
             if sx < 0 || sy < 0 || sx >= w as i32 || sy >= h as i32 {
                 continue;
             }
-            let c = px[(sy as u32 * w + sx as u32) as usize].map(f16_round);
+            let c = px[(sy as u32 * w + sx as u32) as usize];
             let i = (y * canvas.w + x) as usize;
             canvas.px[i] = quantize([c[0].min(1.0), c[1].min(1.0), c[2].min(1.0), 1.0]);
         }

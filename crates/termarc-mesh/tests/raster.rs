@@ -237,12 +237,14 @@ fn lighting_follows_the_sun_and_fog_follows_distance() {
     s.sun.dir = Vec3::new(1.0, 0.0, -1.0).normalize();
     let slanted = render(&s, 8, 8)[36];
     assert!(
-        (slanted[0] - lit[0] * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3,
+        // Lambert, plus a little GGX specular from the default dielectric
+        (slanted[0] / (lit[0] * std::f32::consts::FRAC_1_SQRT_2) - 1.0).abs() < 0.01,
         "Lambert: {lit:?} {slanted:?}"
     );
     s.fog = termarc_mesh::Fog3 {
         color: Color::RED,
         density: 0.5,
+        ..Default::default()
     };
     let fogged = render(&s, 8, 8)[36];
     assert!(

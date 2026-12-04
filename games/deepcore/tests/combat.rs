@@ -78,7 +78,13 @@ proptest! {
             // the same body, unless two bodies (or a body and a wall) are within a march step
             prop_assert!(want == hit || (t - s).abs() < 0.01, "cast {:?} at {} vs march {:?} at {}", hit, t, want, s);
         } else {
-            prop_assert!((t - s).abs() < 0.01, "wall at {} vs {}", t, s);
+            // the march can step over a ray that only clips a wall's corner (a sliver shorter
+            // than its step); then the cast is earlier and the ray just past its hit is solid
+            let grazed = t < s
+                && d.world.read(|w| {
+                    (1..=10).any(|k| solid(w, o + Vec3::new(dir.x, dir.y, 0.0) * (t + k as f32 * 0.0002)))
+                });
+            prop_assert!((t - s).abs() < 0.01 || grazed, "wall at {} vs {}", t, s);
         }
     }
 }

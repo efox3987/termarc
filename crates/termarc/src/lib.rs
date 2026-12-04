@@ -109,7 +109,9 @@ pub mod prelude {
         BodyKind, Circle, Collider, CollisionEvent, Contacts, DestructionPlugin, PHYSICS,
         PhysicsPlugin, PhysicsSettings, RigidBody, Rubble, Terrain, Tile, blast, inertia,
     };
-    pub use termarc_render::mesh::{Camera3, Material, Mesh, MeshTexture, Scene3D};
+    pub use termarc_render::mesh::{
+        Camera3, Environment, Material, Mesh, MeshTexture, PointLight, Scene3D,
+    };
     pub use termarc_render::{
         Backend, BackendRequest, BorderStyle, BrailleCanvas, Camera, Cap, Capabilities, CellBuffer,
         ColorDepth, Frame, HalfBlockCanvas, HeadlessBackend, Image, LayerMut, Line, PixelFallback,

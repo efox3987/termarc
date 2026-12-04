@@ -311,7 +311,15 @@ impl CellBuffer {
         let Some((x0, y0, w, h)) = Self::view_cells(layer, dest) else {
             return;
         };
-        let px = termarc_mesh::raster::render(scene, w as u32, 2 * h as u32);
+        // terminals draw the simple quality: single-tap shadows from small maps, no
+        // specular image lighting, light shafts or bloom
+        let px = if scene.quality == termarc_mesh::Quality::Simple {
+            termarc_mesh::raster::render(scene, w as u32, 2 * h as u32)
+        } else {
+            let mut simple = scene.clone();
+            simple.quality = termarc_mesh::Quality::Simple;
+            termarc_mesh::raster::render(&simple, w as u32, 2 * h as u32)
+        };
         self.put_half_blocks(&px, x0, y0, w, h, clip);
     }
 

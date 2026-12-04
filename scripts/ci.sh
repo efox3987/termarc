@@ -15,7 +15,7 @@ echo "== doctest";cargo test --workspace --doc
 echo "== docs";   RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps -q
 
 echo "== backend isolation (crossterm, wgpu, winit, cpal stay out of the engine crates)"
-for c in termarc-core termarc-ecs termarc-input termarc-render termarc-grid termarc-engine termarc-physics termarc-particles termarc-audio; do
+for c in termarc-core termarc-ecs termarc-input termarc-render termarc-grid termarc-engine termarc-physics termarc-particles termarc-audio termarc-mesh; do
   tree=$(cargo tree -p "$c" -e normal) || { echo "ERROR: cargo tree failed for $c"; exit 1; }
   for dep in crossterm wgpu winit cpal; do
     if grep -qE "^[│├└ ─]*$dep v" <<<"$tree"; then
