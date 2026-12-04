@@ -1,0 +1,16 @@
+[package]
+name = "termarc-audio"
+description = "Audio for termarc: a deterministic real-time mixer, synthesizer, music sequencer, file decoding and spatial sound."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+termarc-core.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

@@ -2327,6 +2327,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "termarc-audio"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "termarc-core",
+]
+
+[[package]]
 name = "termarc-core"
 version = "0.1.0"
 dependencies = [
