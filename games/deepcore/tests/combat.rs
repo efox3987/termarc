@@ -152,7 +152,7 @@ fn the_chase_follows_the_shortest_path() {
 fn noise_carries_along_open_paths_only() {
     let map = "map:\n#################\n#@.....c.....D.c#\n#...............#\n###############X#\n";
     let clock = ManualClock::new();
-    let mut app = deepcore::configure(App::headless(60, 20).clock(clock.clone()), 1);
+    let mut app = deepcore::configure_playing(App::headless(60, 20).clock(clock.clone()), 1);
     let level = parse(map).unwrap();
     app.add_system(Stage::Startup, move |w: &mut World| {
         deepcore::load_level(w, level.clone(), 1)
@@ -246,7 +246,7 @@ fn a_fight_on_the_gpu() {
     let Some(gpu) = device::shared() else { return };
     let map = "map:\n%%%%%%%%%%%%\n%L........L%\n%@...c..s..%\n%.......b..X\n%L...h....L%\n%%%%%%%%%%%%\n";
     let clock = ManualClock::new();
-    let mut app = deepcore::configure(
+    let mut app = deepcore::configure_playing(
         App::new()
             .with_backend(OffscreenBackend::new(gpu, 100, 32, 14.0))
             .clock(clock.clone()),

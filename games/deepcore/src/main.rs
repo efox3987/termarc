@@ -1,7 +1,26 @@
 //! Deepcore.
-//! Usage: `deepcore [--gpu] [--deck N] [--seed N] [--record FILE | --replay FILE [--speed X]]`.
+//! Usage: `deepcore [--gpu] [--deck N | --arena] [--difficulty easy|normal|hard] [--seed N]
+//! [--scores FILE] [--record FILE | --replay FILE [--speed X]]`.
+//!
+//! Without `--deck` or `--arena` it opens on the title screen. High scores live in
+//! `$XDG_DATA_HOME/deepcore/scores` (or `~/.local/share/...`) unless `--scores` says
+//! otherwise; replays never touch them.
 
+use deepcore::progress::{Difficulty, HighScores, Session};
 use termarc::prelude::*;
+
+const USAGE: &str = "deepcore [--gpu] [--deck N | --arena] [--difficulty easy|normal|hard] [--seed N] [--scores FILE] [--record FILE | --replay FILE [--speed X]]";
+
+fn difficulty(s: &str) -> termarc::Result<Difficulty> {
+    match s {
+        "easy" => Ok(Difficulty::Easy),
+        "normal" => Ok(Difficulty::Normal),
+        "hard" => Ok(Difficulty::Hard),
+        _ => Err(termarc::Error::config(
+            "--difficulty is easy, normal or hard",
+        )),
+    }
+}
 
 fn main() -> termarc::Result<()> {
     let mut seed = std::time::SystemTime::now()
@@ -10,7 +29,10 @@ fn main() -> termarc::Result<()> {
     let mut seed_given = false;
     let (mut record, mut replay, mut speed) = (None::<String>, None::<String>, 1.0f32);
     let mut gpu = false;
-    let mut deck = 1usize;
+    let mut deck = None::<usize>;
+    let mut arena = false;
+    let mut diff = Difficulty::Normal;
+    let mut scores = HighScores::default_path();
     let mut args = std::env::args().skip(1);
     let need = |v: Option<String>, what: &str| {
         v.ok_or_else(|| termarc::Error::config(format!("{what} needs a value")))
@@ -25,7 +47,13 @@ fn main() -> termarc::Result<()> {
                 seed = number(need(args.next(), "--seed")?, "--seed")?;
                 seed_given = true;
             }
-            "--deck" => deck = number(need(args.next(), "--deck")?, "--deck")?.max(1) as usize,
+            "--deck" => {
+                let n = number(need(args.next(), "--deck")?, "--deck")?;
+                deck = Some(n.clamp(1, deepcore::level::DECKS.len() as u64) as usize);
+            }
+            "--arena" => arena = true,
+            "--difficulty" => diff = difficulty(&need(args.next(), "--difficulty")?)?,
+            "--scores" => scores = Some(need(args.next(), "--scores")?.into()),
             "--record" => record = Some(need(args.next(), "--record")?),
             "--replay" => replay = Some(need(args.next(), "--replay")?),
             "--speed" => {
@@ -35,9 +63,7 @@ fn main() -> termarc::Result<()> {
             }
             "--gpu" => gpu = true,
             "-h" | "--help" => {
-                println!(
-                    "deepcore [--gpu] [--deck N] [--seed N] [--record FILE | --replay FILE [--speed X]]"
-                );
+                println!("{USAGE}");
                 return Ok(());
             }
             other => return Err(termarc::Error::config(format!("unknown argument {other}"))),
@@ -59,8 +85,11 @@ fn main() -> termarc::Result<()> {
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(|| termarc::Error::config("the replay has no seed; pass --seed"))?;
         }
-        if let Some(d) = rec.meta("deck").and_then(|s| s.parse().ok()) {
-            deck = d;
+        // a replay starts the way the recording did
+        deck = rec.meta("deck").and_then(|s| s.parse().ok());
+        arena = rec.meta("arena") == Some("1");
+        if let Some(d) = rec.meta("difficulty") {
+            diff = difficulty(d)?;
         }
         base = base.replay(
             rec,
@@ -72,14 +101,34 @@ fn main() -> termarc::Result<()> {
     } else if let Some(path) = &record {
         base = base.record_to(path);
     }
-    let mut app = deepcore::configure(base, seed);
-    if deck != 1 {
-        app.add_system(Stage::Startup, move |w: &mut World| {
-            deepcore::load_deck(w, deck)
-        });
+    let mut app = if deck.is_some() || arena {
+        deepcore::configure_playing(base, seed)
+    } else {
+        deepcore::configure(base, seed)
+    };
+    app.add_system(Stage::Startup, move |w: &mut World| {
+        if arena {
+            deepcore::start_arena(w, diff);
+        } else if let Some(n) = deck {
+            deepcore::start_campaign(w, diff);
+            if n != 1 {
+                deepcore::load_deck(w, n);
+            }
+        } else {
+            w.resource_mut::<Session>().difficulty = diff;
+        }
+    });
+    if replay.is_none()
+        && let Some(path) = scores
+    {
+        app.world_mut().insert_resource(HighScores::load(path));
     }
     app.set_recording_meta("game", "deepcore");
     app.set_recording_meta("seed", seed.to_string());
-    app.set_recording_meta("deck", deck.to_string());
+    if let Some(n) = deck {
+        app.set_recording_meta("deck", n.to_string());
+    }
+    app.set_recording_meta("arena", if arena { "1" } else { "0" });
+    app.set_recording_meta("difficulty", diff.name());
     app.run()
 }

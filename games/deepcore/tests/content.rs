@@ -47,7 +47,7 @@ fn textures_and_sprites_are_deterministic_and_sized() {
 #[test]
 fn a_deck_clears_to_a_tally_then_the_next_deck() {
     let clock = ManualClock::new();
-    let mut app = deepcore::configure(App::headless(80, 24).clock(clock.clone()), 1);
+    let mut app = deepcore::configure_playing(App::headless(80, 24).clock(clock.clone()), 1);
     step(&mut app, &clock, 1);
     // stand on the exit
     let exit = app.world().resource::<Deck>().level.exits[0];
@@ -74,7 +74,7 @@ fn a_deck_clears_to_a_tally_then_the_next_deck() {
 #[test]
 fn the_last_deck_ends_the_run() {
     let clock = ManualClock::new();
-    let mut app = deepcore::configure(App::headless(80, 24).clock(clock.clone()), 1);
+    let mut app = deepcore::configure_playing(App::headless(80, 24).clock(clock.clone()), 1);
     let n = DECKS.len();
     app.add_system(Stage::Startup, move |w: &mut World| {
         deepcore::load_deck(w, n)
@@ -101,7 +101,7 @@ fn the_last_deck_ends_the_run() {
 fn the_warden_seals_the_shaft_door() {
     let map = "map:\n#####X####\n#####D####\n#........#\n#...@..w.#\n##########\n";
     let clock = ManualClock::new();
-    let mut app = deepcore::configure(App::headless(60, 20).clock(clock.clone()), 1);
+    let mut app = deepcore::configure_playing(App::headless(60, 20).clock(clock.clone()), 1);
     let level = parse(map).unwrap();
     app.add_system(Stage::Startup, move |w: &mut World| {
         deepcore::load_level(w, level.clone(), 1)
@@ -144,7 +144,7 @@ fn the_warden_seals_the_shaft_door() {
 fn blasting_cracked_rock_finds_a_secret() {
     let map = "map:\n########\n#@..*o.#\n#####X##\n";
     let clock = ManualClock::new();
-    let mut app = deepcore::configure(App::headless(60, 20).clock(clock.clone()), 1);
+    let mut app = deepcore::configure_playing(App::headless(60, 20).clock(clock.clone()), 1);
     let level = parse(map).unwrap();
     app.add_system(Stage::Startup, move |w: &mut World| {
         deepcore::load_level(w, level.clone(), 1)
@@ -178,7 +178,8 @@ fn every_deck_renders_on_the_gpu() {
     for n in 1..=level::DECKS.len() {
         let clock = ManualClock::new();
         let backend = OffscreenBackend::new(gpu, 80, 26, 12.0);
-        let mut app = deepcore::configure(App::new().with_backend(backend).clock(clock.clone()), 1);
+        let mut app =
+            deepcore::configure_playing(App::new().with_backend(backend).clock(clock.clone()), 1);
         app.add_system(Stage::Startup, move |w: &mut World| {
             deepcore::load_deck(w, n)
         });

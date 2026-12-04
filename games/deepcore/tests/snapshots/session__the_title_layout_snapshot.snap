@@ -1,0 +1,16 @@
+---
+source: games/deepcore/tests/session.rs
+expression: text
+---
+                    █  ▄ █    █    █  ▄ ▄    ▄  ▄ █  ▄ █
+                    █  █ █▄▄  █▄▄  █▄▄  █    █  █ █▄▄  █▄▄
+                    █  █ █    █    █    █    █  █ █  ▄ █
+                    █▄▄  █▄▄▄ █▄▄▄ █     ▄▄▄  ▄▄  █  █ █▄▄▄
+                            the station is not empty
+                      Enter  descend          a  the arena
+                     d  difficulty: normal   x  quit
+      move WASD/arrows · turn Q/E/mouse · fire Space/F/click · 1-4 weapons
+                                   BEST RUNS
+                           48200  deck 6         normal
+                           21050  arena wave 7   normal
+                            9400  deck 3         normal

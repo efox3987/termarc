@@ -22,7 +22,7 @@ impl Write for SharedBuf {
 #[test]
 fn the_view_is_half_blocks_over_a_hud() {
     let clock = ManualClock::new();
-    let mut app = deepcore::configure(App::headless(80, 24).clock(clock.clone()), 1);
+    let mut app = deepcore::configure_playing(App::headless(80, 24).clock(clock.clone()), 1);
     clock.advance(Duration::from_millis(16));
     app.step().unwrap();
     let screen = app.screen().unwrap();
@@ -33,7 +33,7 @@ fn the_view_is_half_blocks_over_a_hud() {
         lines[5]
     );
     assert!(
-        lines[23].contains("HEALTH") && lines[23].contains("DECK 1"),
+        lines[23].contains("HEALTH") && lines[23].contains("INTAKE"),
         "{}",
         lines[23]
     );
@@ -50,7 +50,8 @@ fn walking_costs_a_bounded_number_of_bytes() {
         ColorDepth::TrueColor,
     );
     let clock = ManualClock::new();
-    let mut app = deepcore::configure(App::new().with_backend(backend).clock(clock.clone()), 1);
+    let mut app =
+        deepcore::configure_playing(App::new().with_backend(backend).clock(clock.clone()), 1);
     app.step().unwrap();
     let mut sizes = Vec::new();
     for i in 0..240 {

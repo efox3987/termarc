@@ -7,6 +7,7 @@ use crate::combat::{self, Arsenal, Flash, Projectile, Shot, Shots, Weapon};
 use crate::enemies::{self, Deed, Enemies, Enemy, Kind, Mode, Nav};
 use crate::items::{self, Pickups};
 use crate::player::Player;
+use crate::progress::{self, Session};
 use crate::world::{self, Deck, Doors};
 use crate::{Controls, GameState, Toast};
 
@@ -28,6 +29,8 @@ pub struct Tally {
     pub found: u32,
     /// Seconds spent on the deck.
     pub time: f32,
+    /// Secrets already scored.
+    pub scored_secrets: u32,
 }
 
 /// The deck's secrets: groups of cracked rock, and whether each is found (a resource).
@@ -51,6 +54,92 @@ impl Secrets {
         }
         n
     }
+}
+
+/// Damage to the player, scaled by difficulty.
+fn scaled(w: &World, d: i32) -> i32 {
+    w.get_resource::<Session>()
+        .map_or(d, |s| s.difficulty.damage(d))
+}
+
+/// Count new deaths and finds: kills, score.
+fn account(w: &mut World) {
+    let mut points = 0;
+    let mut kills = 0;
+    for e in w.resource_mut::<Enemies>().0.iter_mut() {
+        if !e.alive() && !e.counted {
+            e.counted = true;
+            kills += 1;
+            points += progress::kill_points(e.kind);
+        }
+    }
+    let mut t = w.resource_mut::<Tally>();
+    t.kills += kills;
+    let new_secrets = t.found - t.scored_secrets;
+    t.scored_secrets = t.found;
+    drop(t);
+    points += u64::from(new_secrets) * progress::SECRET_POINTS;
+    if points > 0
+        && let Some(mut s) = w.get_resource_mut::<Session>()
+    {
+        s.add(points);
+    }
+}
+
+/// The arena: when the floor is clear (or the timer runs out), send the next wave, well away
+/// from the player, and restock the supplies.
+fn arena_waves(w: &mut World, dt: f32, nav: &Nav) {
+    let Some(mut s) = w.get_resource::<Session>().map(|s| *s) else {
+        return;
+    };
+    if !s.arena {
+        return;
+    }
+    let alive = w.resource::<Enemies>().0.iter().any(Enemy::alive);
+    s.wave_timer -= dt;
+    if alive && s.wave_timer > 0.0 {
+        *w.resource_mut::<Session>() = s;
+        return;
+    }
+    s.wave += 1;
+    s.wave_timer = 45.0;
+    let things = {
+        let mut rng = w.resource_mut::<GameRng>();
+        progress::wave(s.wave, &mut rng.0)
+    };
+    let spots: Vec<Point> = {
+        let deck = w.resource::<Deck>();
+        let mut far: Vec<Point> = (0..deck.level.height)
+            .flat_map(|y| (0..deck.level.width).map(move |x| Point::new(x, y)))
+            .filter(|p| {
+                let d = nav.map.get(*p);
+                (8..termarc::grid::dijkstra::UNREACHABLE).contains(&d)
+            })
+            .collect();
+        let mut rng = w.resource_mut::<GameRng>();
+        rng.0.shuffle(&mut far);
+        far.truncate(things.len());
+        far
+    };
+    let difficulty = s.difficulty;
+    {
+        let mut es = w.resource_mut::<Enemies>();
+        es.0.retain(Enemy::alive);
+        for (t, p) in things.iter().zip(&spots) {
+            if let Some(k) = Kind::of(*t) {
+                let mut e = Enemy::new(k, *p, 0.0);
+                e.health = difficulty.health(e.health);
+                e.mode = Mode::Hunt;
+                es.0.push(e);
+            }
+        }
+    }
+    w.resource_mut::<Tally>().total += spots.len() as u32;
+    for it in w.resource_mut::<Pickups>().0.iter_mut() {
+        it.taken = false;
+    }
+    *w.resource_mut::<Session>() = s;
+    w.resource_mut::<Toast>().show(format!("Wave {}!", s.wave));
 }
 
 /// Gravity on charges.
@@ -105,7 +194,6 @@ fn fire(w: &mut World, nav: &Nav) {
     let o = Vec3::at(p.pos, p.eye);
     let f = p.forward();
     let deck_world = w.resource::<Deck>().world.clone();
-    let mut kills = 0;
     {
         let mut rng = w.resource_mut::<GameRng>();
         let mut es = w.resource_mut::<Enemies>();
@@ -124,9 +212,7 @@ fn fire(w: &mut World, nav: &Nav) {
                     let dir = Vec2::new(ang.cos(), ang.sin());
                     if let (Some(i), _) = combat::hitscan(d, &es.0, o, dir, 40.0) {
                         let dmg = damage + rng.range(0, 4);
-                        if combat::hurt(&mut es.0[i], dmg, rng.next_f32()) {
-                            kills += 1;
-                        }
+                        combat::hurt(&mut es.0[i], dmg, rng.next_f32());
                     }
                 }
             }
@@ -149,7 +235,6 @@ fn fire(w: &mut World, nav: &Nav) {
         });
         noise(&mut es, nav, a.current.noise());
     }
-    w.resource_mut::<crate::game::Tally>().kills += kills;
     *w.resource_mut::<Arsenal>() = a;
 }
 
@@ -157,15 +242,14 @@ fn fire(w: &mut World, nav: &Nav) {
 fn blast(w: &mut World, at: Vec3, nav: &Nav) {
     let deck_world = w.resource::<Deck>().world.clone();
     let player = *w.resource::<Player>();
-    let mut kills = 0;
     let mut self_damage = 0;
     deck_world.read(|d| {
         let mut rng = w.resource_mut::<GameRng>();
         let mut es = w.resource_mut::<Enemies>();
         for e in es.0.iter_mut() {
             let dmg = combat::blast_damage(d, at, e.pos, e.eye());
-            if dmg > 0 && combat::hurt(e, dmg, rng.0.next_f32()) {
-                kills += 1;
+            if dmg > 0 {
+                combat::hurt(e, dmg, rng.0.next_f32());
             }
         }
         self_damage = combat::blast_damage(d, at, player.pos, player.eye) / 2;
@@ -188,7 +272,6 @@ fn blast(w: &mut World, at: Vec3, nav: &Nav) {
             "The cracked rock gives way!"
         });
     }
-    w.resource_mut::<Tally>().kills += kills;
     if self_damage > 0 {
         w.resource_mut::<Player>().vitals.take(self_damage);
     }
@@ -205,7 +288,6 @@ fn fly(w: &mut World, dt: f32, nav: &Nav) {
     let mut flying = std::mem::take(&mut w.resource_mut::<Shots>().flying);
     let mut blasts = Vec::new();
     let mut player_hits = 0;
-    let mut kills = 0;
     let player = *w.resource::<Player>();
     deck_world.read(|d| {
         let mut rng = w.resource_mut::<GameRng>();
@@ -233,13 +315,9 @@ fn fly(w: &mut World, dt: f32, nav: &Nav) {
                             Shot::Charge => blasts.push(s.pos),
                             Shot::Arc => {
                                 let chain = combat::arc_targets(d, &es, i, 3.0, 2);
-                                if combat::hurt(&mut es.0[i], s.damage, rng.0.next_f32()) {
-                                    kills += 1;
-                                }
+                                combat::hurt(&mut es.0[i], s.damage, rng.0.next_f32());
                                 for j in chain {
-                                    if combat::hurt(&mut es.0[j], 8, rng.0.next_f32()) {
-                                        kills += 1;
-                                    }
+                                    combat::hurt(&mut es.0[j], 8, rng.0.next_f32());
                                 }
                             }
                             Shot::Acid => {}
@@ -264,9 +342,9 @@ fn fly(w: &mut World, dt: f32, nav: &Nav) {
         });
     });
     w.resource_mut::<Shots>().flying = flying;
-    w.resource_mut::<Tally>().kills += kills;
     if player_hits > 0 {
-        w.resource_mut::<Player>().vitals.take(player_hits);
+        let d = scaled(w, player_hits);
+        w.resource_mut::<Player>().vitals.take(d);
     }
     for at in blasts {
         blast(w, at, nav);
@@ -293,7 +371,8 @@ fn creatures(w: &mut World, dt: f32, nav: &Nav) {
     for deed in deeds {
         match deed {
             Deed::Strike(damage) => {
-                w.resource_mut::<Player>().vitals.take(damage);
+                let d = scaled(w, damage);
+                w.resource_mut::<Player>().vitals.take(d);
             }
             Deed::Spit { from: at, damage } => {
                 let target = Vec3::at(player.pos, player.eye - 0.15);
@@ -427,8 +506,17 @@ pub fn step(w: &mut World) {
     }
     w.resource_mut::<Player>().vitals.tick(dt);
     w.resource_mut::<Tally>().time += dt;
+    account(w);
+    arena_waves(w, dt, &nav);
     w.insert_resource(nav);
     if w.resource::<Player>().exited {
+        let (time, health) = (
+            w.resource::<Tally>().time,
+            w.resource::<Player>().vitals.health,
+        );
+        if let Some(mut s) = w.get_resource_mut::<Session>() {
+            s.add(progress::clear_bonus(time, health));
+        }
         w.resource_mut::<NextState<GameState>>()
             .set(GameState::DeckClear);
     }

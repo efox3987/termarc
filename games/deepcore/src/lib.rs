@@ -13,6 +13,7 @@ pub mod game;
 pub mod items;
 pub mod level;
 pub mod player;
+pub mod progress;
 pub mod sprites;
 pub mod textures;
 pub mod view;
@@ -27,6 +28,8 @@ use crate::world::{Deck, Doors};
 /// Game states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GameState {
+    /// The title screen.
+    Title,
     /// Playing a deck.
     Playing,
     /// Paused.
@@ -158,7 +161,18 @@ pub fn load_level(w: &mut World, level: level::Level, n: usize) {
     tex.extend(sprites::all());
     let textures = TextureSet::new(tex);
     let doors = Doors::of(&level);
-    let enemies = enemies::Enemies::of(&level);
+    let difficulty = w
+        .get_resource::<progress::Session>()
+        .map_or(progress::Difficulty::Normal, |s| s.difficulty);
+    let mut enemies = enemies::Enemies::of(&level);
+    let mut i = 0;
+    enemies.0.retain(|_| {
+        i += 1;
+        difficulty.spawns(i - 1)
+    });
+    for e in enemies.0.iter_mut() {
+        e.health = difficulty.health(e.health);
+    }
     let seed = w.get_resource::<GameConfig>().map_or(1, |c| c.seed);
     // keycards belong to a deck: the player starts each one without; health, armour and
     // weapons carry over
@@ -196,8 +210,67 @@ pub fn load_level(w: &mut World, level: level::Level, n: usize) {
     });
 }
 
-/// Build the app.
+/// Build the app, starting at the title screen.
 pub fn configure(app: App, seed: u64) -> App {
+    configure_at(app, seed, GameState::Title)
+}
+
+/// Build the app straight into deck 1 (tests, demos).
+pub fn configure_playing(app: App, seed: u64) -> App {
+    configure_at(app, seed, GameState::Playing)
+}
+
+/// Start the campaign: deck 1, a fresh kit, at `difficulty`.
+pub fn start_campaign(w: &mut World, difficulty: progress::Difficulty) {
+    *w.resource_mut::<progress::Session>() = progress::Session {
+        difficulty,
+        ..Default::default()
+    };
+    w.remove_resource::<Player>();
+    w.insert_resource(combat::Arsenal::default());
+    load_deck(w, 1);
+}
+
+/// Start the arena: a generated map from the run's seed and endless waves.
+pub fn start_arena(w: &mut World, difficulty: progress::Difficulty) {
+    *w.resource_mut::<progress::Session>() = progress::Session {
+        difficulty,
+        arena: true,
+        ..Default::default()
+    };
+    w.remove_resource::<Player>();
+    // the arena hands out everything but the launcher
+    w.insert_resource(combat::Arsenal {
+        owned: [true, true, true, false],
+        ammo: [80, 16, 80, 0],
+        ..Default::default()
+    });
+    let seed = w.resource::<GameConfig>().seed;
+    load_level(w, progress::arena(seed), 0);
+}
+
+/// Put the run in the high-score table (once).
+pub fn record_run(w: &mut World) {
+    let s = *w.resource::<progress::Session>();
+    if s.recorded {
+        return;
+    }
+    let entry = progress::Entry {
+        score: s.score,
+        deck: if s.arena {
+            0
+        } else {
+            w.resource::<Deck>().n as u32
+        },
+        wave: s.wave,
+        difficulty: s.difficulty,
+        seed: w.resource::<GameConfig>().seed,
+    };
+    w.resource_mut::<progress::HighScores>().record(entry);
+    w.resource_mut::<progress::Session>().recorded = true;
+}
+
+fn configure_at(app: App, seed: u64, start: GameState) -> App {
     app.loop_mode(LoopMode::Continuous { fps: 60 })
         .checksum(checksum)
         .with_plugin(DefaultPlugins)
@@ -205,7 +278,9 @@ pub fn configure(app: App, seed: u64) -> App {
         .with_resource(GameConfig { seed })
         .with_resource(Controls::default())
         .with_resource(Toast::default())
-        .with_state(GameState::Playing)
+        .with_resource(progress::Session::default())
+        .with_resource(progress::HighScores::default())
+        .with_state(start)
         .with_system(Stage::Startup, |w: &mut World| load_deck(w, 1))
         .with_system(Stage::First, read_controls)
         .with_system(
@@ -215,6 +290,10 @@ pub fn configure(app: App, seed: u64) -> App {
         .with_system(
             Stage::FixedUpdate,
             game::step.run_if(in_state(GameState::Playing)),
+        )
+        .with_system(
+            Stage::Update,
+            title_input.run_if(in_state(GameState::Title)),
         )
         .with_system(Stage::Update, pause_input)
         .with_system(Stage::Update, weapon_input)
@@ -274,7 +353,9 @@ fn pause_input(w: &mut World) {
         let next = match state {
             GameState::Playing => GameState::Paused,
             GameState::Paused => GameState::Playing,
-            GameState::Dead | GameState::DeckClear | GameState::Victory => return,
+            GameState::Title | GameState::Dead | GameState::DeckClear | GameState::Victory => {
+                return;
+            }
         };
         w.resource_mut::<NextState<GameState>>().set(next);
     }
@@ -311,10 +392,13 @@ fn clear_input(w: &mut World) {
     }
     let n = w.resource::<Deck>().n;
     if n >= level::DECKS.len() {
+        record_run(w);
         w.resource_mut::<NextState<GameState>>()
             .set(GameState::Victory);
     } else {
         load_deck(w, n + 1);
+        let score = w.resource::<progress::Session>().score;
+        w.resource_mut::<progress::Session>().deck_start = score;
         w.resource_mut::<NextState<GameState>>()
             .set(GameState::Playing);
     }
@@ -322,18 +406,52 @@ fn clear_input(w: &mut World) {
 
 /// After dying: Enter restarts the deck (with full health and the starting kit).
 fn dead_input(w: &mut World) {
-    if !w
-        .resource::<ActionState<Act>>()
-        .just_triggered(Act::Confirm)
-    {
-        return;
+    let acts = w.resource::<ActionState<Act>>();
+    let (retry, leave) = (
+        acts.just_triggered(Act::Confirm),
+        acts.just_triggered(Act::Pause),
+    );
+    drop(acts);
+    let arena = w.resource::<progress::Session>().arena;
+    if leave || (retry && arena) {
+        // the run ends: into the table, back to the title
+        record_run(w);
+        w.resource_mut::<NextState<GameState>>()
+            .set(GameState::Title);
+    } else if retry {
+        // try the deck again from its start, with the starting kit and the score it began with
+        let n = w.resource::<Deck>().n;
+        let start = w.resource::<progress::Session>().deck_start;
+        w.resource_mut::<progress::Session>().score = start;
+        w.remove_resource::<Player>();
+        w.insert_resource(combat::Arsenal::default());
+        load_deck(w, n);
+        w.resource_mut::<NextState<GameState>>()
+            .set(GameState::Playing);
     }
-    let n = w.resource::<Deck>().n;
-    w.remove_resource::<Player>();
-    w.insert_resource(combat::Arsenal::default());
-    load_deck(w, n);
-    w.resource_mut::<NextState<GameState>>()
-        .set(GameState::Playing);
+}
+
+/// The title: Enter starts the decks, `a` the arena, `d` changes difficulty, `x` quits.
+fn title_input(w: &mut World) {
+    let input = w.resource::<Input>();
+    let (start, arena, diff) = (
+        input.just_pressed(KeyCode::Enter),
+        input.just_pressed('a'),
+        input.just_pressed('d'),
+    );
+    drop(input);
+    let d = w.resource::<progress::Session>().difficulty;
+    if diff {
+        w.resource_mut::<progress::Session>().difficulty = d.next();
+    } else if start {
+        start_campaign(w, d);
+        w.resource_mut::<NextState<GameState>>()
+            .set(GameState::Playing);
+    } else if arena {
+        start_arena(w, d);
+        w.resource_mut::<NextState<GameState>>()
+            .set(GameState::Playing);
+    }
 }
 
 /// Hold the mouse while playing (in a window); let it go when paused.

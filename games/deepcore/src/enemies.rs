@@ -166,6 +166,8 @@ pub struct Enemy {
     pub hurt: f32,
     /// The Warden: its phase (0, 1, 2).
     pub phase: u8,
+    /// Its death has been counted (kills, score).
+    pub counted: bool,
 }
 
 impl Enemy {
@@ -182,6 +184,7 @@ impl Enemy {
             anim: 0.0,
             hurt: 9.0,
             phase: 0,
+            counted: false,
         }
     }
 

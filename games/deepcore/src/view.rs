@@ -10,6 +10,7 @@ use crate::game::Tally;
 use crate::items::{self, Pickups};
 use crate::level::{Key, Thing};
 use crate::player::Player;
+use crate::progress::{HighScores, Session};
 use crate::sprites::id;
 use crate::world::Deck;
 use crate::{GameState, Toast};
@@ -215,6 +216,10 @@ pub fn grid_view(w: &World, alpha: f32) -> GridView {
 
 /// `Render` system.
 pub fn draw(w: &mut World) {
+    if *w.resource::<State<GameState>>().get() == GameState::Title {
+        draw_title(w);
+        return;
+    }
     let size = w.resource::<Viewport>().size;
     let alpha = w.resource::<Time>().alpha;
     let pixels = w.get_resource::<Capabilities>().is_some_and(|c| c.pixels);
@@ -228,6 +233,7 @@ pub fn draw(w: &mut World) {
     let p = *w.resource::<Player>();
     let arsenal = *w.resource::<Arsenal>();
     let tally = *w.resource::<Tally>();
+    let session = *w.resource::<Session>();
     let toast = w.resource::<Toast>().clone();
     let mut frame = w.resource_mut::<Frame>();
     let (fw, vh) = (f32::from(size.w), f32::from(view_h));
@@ -303,7 +309,12 @@ pub fn draw(w: &mut World) {
         &format!("{:<3}", p.vitals.armour),
         Color::rgb(140, 190, 255),
     );
-    put(&mut l, &format!("  {} ", arsenal.current.name()), HUD_DIM);
+    let label = if size.w >= 100 {
+        arsenal.current.name()
+    } else {
+        arsenal.current.ammo_name()
+    };
+    put(&mut l, &format!("  {label} "), HUD_DIM);
     put(
         &mut l,
         &format!("{}", arsenal.ammo[arsenal.current as usize]),
@@ -318,14 +329,18 @@ pub fn draw(w: &mut World) {
             if held { key_color(k) } else { HUD_DIM },
         );
     }
+    put(&mut l, "  SCORE ", HUD_DIM);
+    put(&mut l, &session.score.to_string(), HUD_TEXT);
+    if session.arena {
+        put(&mut l, &format!("  WAVE {}", session.wave), HUD_DIM);
+    }
     put(
         &mut l,
-        &format!("  KILLS {}/{}", tally.kills, tally.total),
-        HUD_DIM,
-    );
-    put(
-        &mut l,
-        &format!("  DECK {deck_n} · {}", name.to_uppercase()),
+        &if size.w >= 110 {
+            format!("  DECK {deck_n} · {}", name.to_uppercase())
+        } else {
+            format!("  {}", name.to_uppercase())
+        },
         HUD_DIM,
     );
     if toast.time > 0.0 {
@@ -364,7 +379,7 @@ pub fn draw(w: &mut World) {
         let lines = [
             " THE CORE IS SILENT ",
             " The station is quiet again. For now. ",
-            " x to quit ",
+            " Esc for the title · x to quit ",
         ];
         for (i, t) in lines.iter().enumerate() {
             let tx = (i32::from(size.w) - t.chars().count() as i32).max(0) / 2;
@@ -376,7 +391,12 @@ pub fn draw(w: &mut World) {
         }
     }
     if state == GameState::Dead {
-        let t = " YOU DIED · Enter to try the deck again · x to quit ";
+        let t = if session.arena {
+            " YOU DIED · Enter for the title ".to_string()
+        } else {
+            " YOU DIED · Enter to retry the deck · Esc to end the run ".to_string()
+        };
+        let t = t.as_str();
         let tx = (i32::from(size.w) - t.chars().count() as i32).max(0) / 2;
         l.text(
             Point::new(tx, i32::from(view_h) / 2 - 2),
@@ -463,5 +483,91 @@ fn draw_weapon(frame: &mut Frame, a: Arsenal, bob: f32, speed: f32, base: Vec2) 
             },
             Color::rgb(255, 250, 230),
         );
+    }
+}
+
+/// The block-letter logo.
+const LOGO: [&str; 4] = [
+    "█▀▀▄ █▀▀▀ █▀▀▀ █▀▀▄ ▄▀▀▀ ▄▀▀▄ █▀▀▄ █▀▀▀",
+    "█  █ █▄▄  █▄▄  █▄▄▀ █    █  █ █▄▄▀ █▄▄ ",
+    "█  █ █    █    █    █    █  █ █ ▀▄ █   ",
+    "█▄▄▀ █▄▄▄ █▄▄▄ █    ▀▄▄▄ ▀▄▄▀ █  █ █▄▄▄",
+];
+
+/// The title screen: deck 1 turning slowly behind the logo, the menu and the best runs.
+fn draw_title(w: &mut World) {
+    let size = w.resource::<Viewport>().size;
+    let t = w.resource::<Time>().elapsed.as_secs_f32();
+    let session = *w.resource::<Session>();
+    let scores = w.resource::<HighScores>().clone();
+    let mut view = grid_view(w, 1.0);
+    view.camera.yaw = t * 0.12;
+    view.camera.pitch = 0.08;
+    // dim it, so the text reads
+    view.ambient = Color::rgb(28, 26, 34);
+    view.lights.retain(|l| l.radius > 5.0);
+    view.sprites.clear();
+    let mut frame = w.resource_mut::<Frame>();
+    let (fw, fh) = (f32::from(size.w), f32::from(size.h));
+    frame
+        .layer(0)
+        .pixel_space(PixelSpace::cells(PixelFallback::HalfBlock))
+        .grid_view(view, Vec2::ZERO, Vec2::new(fw, fh));
+    let mut l = frame.layer(5);
+    let top = (i32::from(size.h) / 2 - 9).max(0);
+    let centre = |l: &mut LayerMut<'_>, y: i32, s: &str, st: Style| {
+        let x = (i32::from(size.w) - s.chars().count() as i32).max(0) / 2;
+        l.text(Point::new(x, y), s, st);
+    };
+    for (i, row) in LOGO.iter().enumerate() {
+        let k = i as f32 / 3.0;
+        let c = Color::rgb(255, (200.0 - 90.0 * k) as u8, (90.0 - 50.0 * k) as u8);
+        centre(&mut l, top + i as i32, row, Style::fg(c));
+    }
+    let dim = Style::fg(Color::rgb(170, 170, 180));
+    centre(&mut l, top + 5, "the station is not empty", dim);
+    let menu = Style::fg(Color::WHITE).on(Color::rgb(30, 30, 40));
+    centre(
+        &mut l,
+        top + 7,
+        " Enter  descend          a  the arena ",
+        menu,
+    );
+    centre(
+        &mut l,
+        top + 8,
+        &format!(
+            " d  difficulty: {:<6}   x  quit       ",
+            session.difficulty.name()
+        ),
+        menu,
+    );
+    centre(
+        &mut l,
+        top + 10,
+        "move WASD/arrows · turn Q/E/mouse · fire Space/F/click · 1-4 weapons",
+        dim,
+    );
+    if !scores.entries.is_empty() {
+        centre(
+            &mut l,
+            top + 12,
+            "BEST RUNS",
+            Style::fg(Color::rgb(255, 210, 120)),
+        );
+        for (i, e) in scores.entries.iter().enumerate() {
+            let place = if e.deck == 0 {
+                format!("arena wave {}", e.wave)
+            } else {
+                format!("deck {}", e.deck)
+            };
+            let line = format!("{:>8}  {:<14} {:<6}", e.score, place, e.difficulty.name());
+            let st = if scores.last == Some(i) {
+                Style::fg(Color::rgb(255, 230, 140))
+            } else {
+                dim
+            };
+            centre(&mut l, top + 13 + i as i32, &line, st);
+        }
     }
 }

@@ -12,7 +12,8 @@ fn walks_on_the_gpu_and_matches_the_reference() {
     let Some(gpu) = device::shared() else { return };
     let clock = ManualClock::new();
     let backend = OffscreenBackend::new(gpu, 100, 32, 14.0);
-    let mut app = deepcore::configure(App::new().with_backend(backend).clock(clock.clone()), 1);
+    let mut app =
+        deepcore::configure_playing(App::new().with_backend(backend).clock(clock.clone()), 1);
     for i in 0..90 {
         // walk east, turning a little
         let key = if i % 3 == 0 {
