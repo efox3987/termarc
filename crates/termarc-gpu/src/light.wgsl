@@ -50,6 +50,7 @@ fn blocks(x: i32, y: i32) -> bool {
 }
 
 fn blocked(a: vec2<f32>, b: vec2<f32>) -> bool {
+    // the CPU's Walk: next boundary by cross-multiplied distances, recomputed from `a`
     var x = i32(floor(a.x));
     var y = i32(floor(a.y));
     let ex = i32(floor(b.x));
@@ -57,40 +58,33 @@ fn blocked(a: vec2<f32>, b: vec2<f32>) -> bool {
     let d = b - a;
     let step_x = select(-1, 1, d.x > 0.0);
     let step_y = select(-1, 1, d.y > 0.0);
-    let inf = 1e30;
-    var t_delta_x = inf;
-    var t_delta_y = inf;
-    var t_max_x = inf;
-    var t_max_y = inf;
-    if d.x != 0.0 {
-        t_delta_x = abs(1.0 / d.x);
-        let next_x = select(f32(x), f32(x) + 1.0, d.x > 0.0);
-        t_max_x = (next_x - a.x) / d.x;
-    }
-    if d.y != 0.0 {
-        t_delta_y = abs(1.0 / d.y);
-        let next_y = select(f32(y), f32(y) + 1.0, d.y > 0.0);
-        t_max_y = (next_y - a.y) / d.y;
-    }
+    let adx = abs(d.x);
+    let ady = abs(d.y);
     let max_steps = abs(ex - x) + abs(ey - y) + 2;
     for (var i = 0; i < max_steps; i += 1) {
         if x == ex && y == ey {
             return false;
         }
-        if t_max_x < t_max_y {
+        let nx = f32(select(x, x + 1, step_x > 0));
+        let ny = f32(select(y, y + 1, step_y > 0));
+        var cx = 1e30;
+        var cy = 1e30;
+        if adx > 0.0 {
+            cx = abs(nx - a.x) * ady;
+        }
+        if ady > 0.0 {
+            cy = abs(ny - a.y) * adx;
+        }
+        if cx < cy {
             x += step_x;
-            t_max_x += t_delta_x;
-        } else if t_max_y < t_max_x {
+        } else if cy < cx {
             y += step_y;
-            t_max_y += t_delta_y;
         } else {
             if blocks(x + step_x, y) && blocks(x, y + step_y) {
                 return true;
             }
             x += step_x;
             y += step_y;
-            t_max_x += t_delta_x;
-            t_max_y += t_delta_y;
         }
         if x == ex && y == ey {
             return false;

@@ -381,6 +381,10 @@ pub fn render_frame_with(
             Band::Pixels(items) => {
                 for item in items {
                     let at = Placement::of(item.layer, &layout, frame.size());
+                    if let DrawCmd::GridView { view, dest, .. } = item.cmd {
+                        draw_view(&mut canvas, view, *dest, &at);
+                        continue;
+                    }
                     if let DrawCmd::Light(scene) = item.cmd {
                         apply_light(&mut canvas, scene, &at, layout.target, light_down);
                         continue;
@@ -391,6 +395,47 @@ pub fn render_frame_with(
         }
     }
     canvas.encode()
+}
+
+/// The CPU twin of the grid-view pass: the caster at every pixel centre in the view.
+fn draw_view(
+    canvas: &mut Canvas,
+    view: &termarc_render::GridView,
+    dest: (Vec2, Vec2),
+    at: &Placement,
+) {
+    let (lo, hi) = crate::gridview::dest_px(at, dest);
+    if hi.x - lo.x <= 0.0 || hi.y - lo.y <= 0.0 {
+        return;
+    }
+    let (x0, x1, y0, y1) = canvas.span((lo.x, lo.y), (hi.x, hi.y));
+    view.world.read(|world| {
+        view.textures.read(|textures| {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+                    if !inside_clip(at, cx, cy)
+                        || cx < lo.x
+                        || cy < lo.y
+                        || cx >= hi.x
+                        || cy >= hi.y
+                    {
+                        continue;
+                    }
+                    let c = termarc_render::raycast::view_pixel(
+                        view,
+                        world,
+                        textures,
+                        lo,
+                        hi,
+                        Vec2::new(cx, cy),
+                    );
+                    let i = (y * canvas.w + x) as usize;
+                    canvas.px[i] = quantize([c[0].min(1.0), c[1].min(1.0), c[2].min(1.0), 1.0]);
+                }
+            }
+        })
+    });
 }
 
 /// The CPU twin of the light pass: trace the same map, filter it the same way, then

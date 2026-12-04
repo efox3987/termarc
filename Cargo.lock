@@ -2419,6 +2419,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "termarc-raycast"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "termarc-core",
+ "termarc-light",
+]
+
+[[package]]
 name = "termarc-render"
 version = "0.1.0"
 dependencies = [
@@ -2427,6 +2437,7 @@ dependencies = [
  "termarc-core",
  "termarc-input",
  "termarc-light",
+ "termarc-raycast",
  "unicode-width",
 ]
 

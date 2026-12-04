@@ -1,0 +1,22 @@
+[package]
+name = "termarc-raycast"
+description = "Grid-world 3D for termarc: a heightfield world, per-pixel ray casting with textures, sprites and shadowed lights, shared by the CPU and GPU renderers and by game logic."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+termarc-core.workspace = true
+termarc-light.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "cast"
+harness = false
+
+[lints]
+workspace = true

@@ -9,6 +9,7 @@ use crate::cells::{CellPass, DEFAULT_BG, Layout, UploadStats};
 use crate::device::{Gpu, srgb_to_linear_color};
 use crate::font::Fonts;
 use crate::frame::{Band, bands};
+use crate::gridview::{GridViewPass, ViewUploads};
 use crate::images::{ImageInst, ImagePass, ImageUploads, image_inst};
 use crate::light::{LightPass, LightUploads};
 use crate::shapes::{Placement, Prim, ShapePass, push_cmd};
@@ -20,6 +21,7 @@ enum Step {
     Shapes(Range<u32>),
     Image { inst: u32, id: u64 },
     Light(usize),
+    View(usize),
 }
 
 /// What the last frame did.
@@ -41,6 +43,8 @@ pub struct FrameStats {
     pub image_uploads: ImageUploads,
     /// Light maps traced and occluder uploads.
     pub lights: LightUploads,
+    /// Grid views drawn and their uploads.
+    pub views: ViewUploads,
 }
 
 /// Draws whole frames.
@@ -50,6 +54,8 @@ pub struct FrameRenderer {
     images: ImagePass,
     lights: LightPass,
     light_count: usize,
+    views: GridViewPass,
+    view_count: usize,
     buffers: Vec<CellBuffer>,
     prims: Vec<Prim>,
     verts: Vec<[f32; 2]>,
@@ -72,6 +78,8 @@ impl FrameRenderer {
             images: ImagePass::new(gpu, format),
             lights: LightPass::new(gpu, format),
             light_count: 0,
+            views: GridViewPass::new(gpu, format),
+            view_count: 0,
             buffers: Vec::new(),
             prims: Vec::new(),
             verts: Vec::new(),
@@ -111,6 +119,7 @@ impl FrameRenderer {
         let bands = bands(frame);
         self.images.begin_frame();
         self.lights.begin_frame();
+        self.views.begin_frame();
         let mut stats = FrameStats {
             bands: bands.len(),
             ..Default::default()
@@ -125,6 +134,7 @@ impl FrameRenderer {
             self.insts.clear();
             stats.image_uploads = ImageUploads::default();
             self.light_count = 0;
+            self.view_count = 0;
             let mut cell_band = 0;
             for (i, band) in bands.iter().enumerate() {
                 match band {
@@ -144,6 +154,14 @@ impl FrameRenderer {
                     Band::Pixels(items) => {
                         for item in items {
                             let at = Placement::of(item.layer, &layout, frame.size());
+                            if let DrawCmd::GridView { view, dest, .. } = item.cmd {
+                                let k = self.view_count;
+                                self.views
+                                    .prepare(gpu, k, view, *dest, &at, &mut stats.views);
+                                self.view_count += 1;
+                                self.plan.push(Step::View(k));
+                                continue;
+                            }
                             if let DrawCmd::Light(scene) = item.cmd {
                                 let k = self.light_count;
                                 self.lights.prepare(
@@ -212,6 +230,7 @@ impl FrameRenderer {
                 Step::Shapes(r) => self.shapes.draw(pass, r.clone()),
                 Step::Image { inst, id } => self.images.draw(pass, *inst, *id),
                 Step::Light(k) => self.lights.draw(pass, *k),
+                Step::View(k) => self.views.draw(pass, *k),
             }
         }
     }

@@ -338,62 +338,100 @@ pub fn linear(c: Color) -> [f32; 3] {
 /// passes exactly through a grid corner, it is blocked only if *both* cells beside the corner
 /// block: a lone corner is grazed, but a diagonal wall has no gap.
 pub fn blocked(occ: &OccluderData, a: Vec2, b: Vec2) -> bool {
-    let (mut x, mut y) = (a.x.floor() as i32, a.y.floor() as i32);
-    let (ex, ey) = (b.x.floor() as i32, b.y.floor() as i32);
-    let d = b - a;
-    let step_x = if d.x > 0.0 { 1 } else { -1 };
-    let step_y = if d.y > 0.0 { 1 } else { -1 };
-    let t_delta_x = if d.x != 0.0 {
-        (1.0 / d.x).abs()
-    } else {
-        f32::INFINITY
-    };
-    let t_delta_y = if d.y != 0.0 {
-        (1.0 / d.y).abs()
-    } else {
-        f32::INFINITY
-    };
-    let next_x = if d.x > 0.0 { x as f32 + 1.0 } else { x as f32 };
-    let next_y = if d.y > 0.0 { y as f32 + 1.0 } else { y as f32 };
-    let mut t_max_x = if d.x != 0.0 {
-        (next_x - a.x) / d.x
-    } else {
-        f32::INFINITY
-    };
-    let mut t_max_y = if d.y != 0.0 {
-        (next_y - a.y) / d.y
-    } else {
-        f32::INFINITY
-    };
-    let max_steps = (ex - x).abs() + (ey - y).abs() + 2;
-    for _ in 0..max_steps {
-        if x == ex && y == ey {
+    let mut walk = Walk::new(a, b);
+    for _ in 0..walk.max_steps() {
+        if walk.at_end() {
             return false;
         }
-        if t_max_x < t_max_y {
-            x += step_x;
-            t_max_x += t_delta_x;
-        } else if t_max_y < t_max_x {
-            y += step_y;
-            t_max_y += t_delta_y;
-        } else {
-            // exactly through a corner
-            if occ.blocks(x + step_x, y) && occ.blocks(x, y + step_y) {
+        if let Some((sx, sy)) = walk.step() {
+            // exactly through a corner: blocked only between two blocking cells
+            if occ.blocks(sx.0, sx.1) && occ.blocks(sy.0, sy.1) {
                 return true;
             }
-            x += step_x;
-            y += step_y;
-            t_max_x += t_delta_x;
-            t_max_y += t_delta_y;
         }
-        if x == ex && y == ey {
+        if walk.at_end() {
             return false;
         }
-        if occ.blocks(x, y) {
+        if occ.blocks(walk.x, walk.y) {
             return true;
         }
     }
     false
+}
+
+/// An exact grid walk from `a` to `b`. Which boundary comes next is decided by comparing
+/// the distances to the next x and y boundaries cross-multiplied by the direction
+/// (`|nx - a.x|·|d.y|` against `|ny - a.y|·|d.x|`), recomputed from `a` at every step rather
+/// than accumulated, so both directions of a segment see the same ties (for cell centres the
+/// products are exact) and the GPU, which has the same formula, agrees.
+struct Walk {
+    a: Vec2,
+    x: i32,
+    y: i32,
+    ex: i32,
+    ey: i32,
+    step_x: i32,
+    step_y: i32,
+    adx: f32,
+    ady: f32,
+}
+
+impl Walk {
+    fn new(a: Vec2, b: Vec2) -> Walk {
+        let d = b - a;
+        Walk {
+            a,
+            x: a.x.floor() as i32,
+            y: a.y.floor() as i32,
+            ex: b.x.floor() as i32,
+            ey: b.y.floor() as i32,
+            step_x: if d.x > 0.0 { 1 } else { -1 },
+            step_y: if d.y > 0.0 { 1 } else { -1 },
+            adx: d.x.abs(),
+            ady: d.y.abs(),
+        }
+    }
+
+    fn max_steps(&self) -> i32 {
+        (self.ex - self.x).abs() + (self.ey - self.y).abs() + 2
+    }
+
+    fn at_end(&self) -> bool {
+        self.x == self.ex && self.y == self.ey
+    }
+
+    /// Move to the next cell. Through a corner it moves diagonally and returns the two
+    /// cells beside the corner.
+    fn step(&mut self) -> Option<((i32, i32), (i32, i32))> {
+        let inf = f32::INFINITY;
+        let nx = if self.step_x > 0 { self.x + 1 } else { self.x } as f32;
+        let ny = if self.step_y > 0 { self.y + 1 } else { self.y } as f32;
+        let cx = if self.adx > 0.0 {
+            (nx - self.a.x).abs() * self.ady
+        } else {
+            inf
+        };
+        let cy = if self.ady > 0.0 {
+            (ny - self.a.y).abs() * self.adx
+        } else {
+            inf
+        };
+        if cx < cy {
+            self.x += self.step_x;
+            None
+        } else if cy < cx {
+            self.y += self.step_y;
+            None
+        } else {
+            let sides = (
+                (self.x + self.step_x, self.y),
+                (self.x, self.y + self.step_y),
+            );
+            self.x += self.step_x;
+            self.y += self.step_y;
+            Some(sides)
+        }
+    }
 }
 
 /// A per-texel hash (the same 32-bit integer maths as the GPU), turned into a rotation of
@@ -522,51 +560,13 @@ pub fn light_map(
 /// order, with the same traversal as [`blocked`]. Useful for line of sight in game logic.
 pub fn cells_on_segment(a: Vec2, b: Vec2) -> Vec<Point> {
     let mut out = vec![a.floor_point()];
-    let (mut x, mut y) = (a.x.floor() as i32, a.y.floor() as i32);
-    let (ex, ey) = (b.x.floor() as i32, b.y.floor() as i32);
-    let d = b - a;
-    let step_x = if d.x > 0.0 { 1 } else { -1 };
-    let step_y = if d.y > 0.0 { 1 } else { -1 };
-    let t_delta_x = if d.x != 0.0 {
-        (1.0 / d.x).abs()
-    } else {
-        f32::INFINITY
-    };
-    let t_delta_y = if d.y != 0.0 {
-        (1.0 / d.y).abs()
-    } else {
-        f32::INFINITY
-    };
-    let next_x = if d.x > 0.0 { x as f32 + 1.0 } else { x as f32 };
-    let next_y = if d.y > 0.0 { y as f32 + 1.0 } else { y as f32 };
-    let mut t_max_x = if d.x != 0.0 {
-        (next_x - a.x) / d.x
-    } else {
-        f32::INFINITY
-    };
-    let mut t_max_y = if d.y != 0.0 {
-        (next_y - a.y) / d.y
-    } else {
-        f32::INFINITY
-    };
-    let max_steps = (ex - x).abs() + (ey - y).abs() + 2;
-    for _ in 0..max_steps {
-        if x == ex && y == ey {
+    let mut walk = Walk::new(a, b);
+    for _ in 0..walk.max_steps() {
+        if walk.at_end() {
             break;
         }
-        if t_max_x < t_max_y {
-            x += step_x;
-            t_max_x += t_delta_x;
-        } else if t_max_y < t_max_x {
-            y += step_y;
-            t_max_y += t_delta_y;
-        } else {
-            x += step_x;
-            y += step_y;
-            t_max_x += t_delta_x;
-            t_max_y += t_delta_y;
-        }
-        out.push(Point::new(x, y));
+        walk.step();
+        out.push(Point::new(walk.x, walk.y));
     }
     out
 }

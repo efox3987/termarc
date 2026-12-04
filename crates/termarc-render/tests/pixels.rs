@@ -515,3 +515,75 @@ mod lighting {
         );
     }
 }
+
+mod grid_view {
+    use termarc_core::{Color, Glyph, Point, Rect, Size, Vec2};
+    use termarc_render::raycast::*;
+    use termarc_render::{CellBuffer, Frame, PixelFallback, PixelSpace};
+
+    fn view() -> GridView {
+        let w = GridWorld::new(8, 8, Cell::solid(1));
+        w.edit(|set| {
+            for y in 1..7 {
+                for x in 1..7 {
+                    set(x, y, Cell::open(0.0, 1.5, 1, 2, 3));
+                }
+            }
+        });
+        let tex = TextureSet::new(
+            (0..4u8)
+                .map(|i| Texture::solid([40 * i + 60, 90, 200 - 40 * i, 255]))
+                .collect(),
+        );
+        GridView::new(
+            w,
+            tex,
+            ViewCamera {
+                pos: Vec3::new(1.5, 4.0, 0.7),
+                yaw: 0.2,
+                pitch: 0.0,
+                fov: 1.4,
+            },
+        )
+    }
+
+    #[test]
+    fn half_blocks_carry_two_cast_pixels_per_cell() {
+        let mut f = Frame::new(Size::new(30, 10));
+        f.layer(0).fill(Rect::new(0, 0, 30, 10), Glyph::new('x'));
+        f.layer_clipped(1, Rect::new(0, 0, 24, 10))
+            .pixel_space(PixelSpace::cells(PixelFallback::Braille))
+            .grid_view(view(), Vec2::new(2.0, 1.0), Vec2::new(24.0, 8.0));
+        let b = CellBuffer::rasterize(&f);
+        let px = render(&view(), 24, 16);
+        let q = |c: [f32; 3]| {
+            let v = |l: f32| {
+                let s = if l <= 0.003_130_8 {
+                    l * 12.92
+                } else {
+                    1.055 * l.powf(1.0 / 2.4) - 0.055
+                };
+                (((s.clamp(0.0, 1.0) * 31.0).round() / 31.0) * 255.0).round() as u8
+            };
+            Color::rgb(v(c[0]), v(c[1]), v(c[2]))
+        };
+        for y in 0..10 {
+            for x in 0..30 {
+                let g = b.get(Point::new(x, y)).unwrap();
+                let inside = (2..26).contains(&x) && (1..9).contains(&y) && x < 24;
+                if inside {
+                    assert_eq!(g.ch, '▀', "({x},{y})");
+                    let (cx, cy) = ((x - 2) as usize, (y - 1) as usize);
+                    assert_eq!(g.fg, q(px[2 * cy * 24 + cx]));
+                    assert_eq!(g.bg, Some(q(px[(2 * cy + 1) * 24 + cx])));
+                } else {
+                    assert_eq!(g.ch, 'x', "outside the view or the clip: ({x},{y})");
+                }
+            }
+        }
+        // the ceiling (texture 3) is at the top, the floor (texture 2) at the bottom
+        let top = b.get(Point::new(14, 1)).unwrap().fg;
+        let bottom = b.get(Point::new(14, 8)).unwrap().bg.unwrap();
+        assert_ne!(top, bottom);
+    }
+}

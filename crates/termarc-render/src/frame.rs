@@ -2,6 +2,7 @@ use crate::pixels::{Image, ImageRect, PixelSpace, Points, Sampling, Shape};
 use crate::{BorderStyle, Camera, Style};
 use termarc_core::{Color, Glyph, Point, Rect, Size, Vec2};
 use termarc_light::LightScene;
+use termarc_raycast::GridView;
 
 /// A single backend-agnostic drawing instruction, in layer-local coordinates.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +81,18 @@ pub enum DrawCmd {
     /// ray-traced light scene. Positions are in the layer's pixel units, one occluder cell
     /// per unit.
     Light(LightScene),
+    /// A 3D view of a grid world filling `dest` (top-left and size, in layer units). With
+    /// real pixels it's cast per pixel; in a terminal, per half-block.
+    GridView {
+        /// What to show.
+        view: Box<GridView>,
+        /// The world's version when recorded (frames keep meaning what was drawn).
+        world_version: u64,
+        /// The textures' version when recorded.
+        textures_version: u64,
+        /// Where, in layer units.
+        dest: (Vec2, Vec2),
+    },
 }
 
 impl DrawCmd {
@@ -87,7 +100,11 @@ impl DrawCmd {
     pub fn is_pixels(&self) -> bool {
         matches!(
             self,
-            DrawCmd::Shape { .. } | DrawCmd::Points(_) | DrawCmd::Image { .. } | DrawCmd::Light(_)
+            DrawCmd::Shape { .. }
+                | DrawCmd::Points(_)
+                | DrawCmd::Image { .. }
+                | DrawCmd::Light(_)
+                | DrawCmd::GridView { .. }
         )
     }
 }
@@ -246,6 +263,15 @@ impl LayerMut<'_> {
             shape,
             color,
             alpha,
+        })
+    }
+    /// A 3D view filling `size` layer units from `pos` (see [`DrawCmd::GridView`]).
+    pub fn grid_view(&mut self, view: GridView, pos: Vec2, size: Vec2) -> &mut Self {
+        self.push(DrawCmd::GridView {
+            world_version: view.world.version(),
+            textures_version: view.textures.version(),
+            view: Box::new(view),
+            dest: (pos, size),
         })
     }
     /// Light everything beneath (see [`DrawCmd::Light`]).

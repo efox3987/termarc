@@ -26,6 +26,10 @@ pub mod pixels;
 pub use termarc_light as light;
 pub use termarc_light::{Cone, Light, LightMode, LightScene, Occluders};
 
+/// Grid-world 3D (re-exported from `termarc-raycast`).
+pub use termarc_raycast as raycast;
+pub use termarc_raycast::GridView;
+
 /// The colour `Color::Reset` stands for as a foreground, where a backend must pick one
 /// (pixel renderers, SVG export, lighting).
 pub const DEFAULT_FG: (u8, u8, u8) = (204, 204, 204);

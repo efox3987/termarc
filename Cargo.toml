@@ -20,6 +20,7 @@ termarc-physics = { path = "crates/termarc-physics" }
 termarc-particles = { path = "crates/termarc-particles" }
 termarc-gpu = { path = "crates/termarc-gpu" }
 termarc-light = { path = "crates/termarc-light" }
+termarc-raycast = { path = "crates/termarc-raycast" }
 insta = "1"
 proptest = "1"
 

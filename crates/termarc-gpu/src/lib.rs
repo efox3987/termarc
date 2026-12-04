@@ -10,6 +10,7 @@ pub mod cells;
 pub mod device;
 pub mod font;
 pub mod frame;
+pub mod gridview;
 pub mod image_io;
 pub mod images;
 pub mod input;

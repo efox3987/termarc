@@ -1,5 +1,6 @@
 use crate::{
-    BrailleCanvas, DrawCmd, Frame, HalfBlockCanvas, Layer, LightMode, LightScene, PixelFallback,
+    BrailleCanvas, DrawCmd, Frame, GridView, HalfBlockCanvas, Layer, LightMode, LightScene,
+    PixelFallback,
 };
 use std::fmt::Write as _;
 use termarc_core::{Color, Glyph, Point, Rect, Size, Vec2};
@@ -106,6 +107,13 @@ impl CellBuffer {
         // command so draw order is kept
         let mut run_start = None;
         for (i, cmd) in layer.cmds.iter().enumerate() {
+            if let DrawCmd::GridView { view, dest, .. } = cmd {
+                if let Some(start) = run_start.take() {
+                    self.draw_pixels(layer, &layer.cmds[start..i], &clip);
+                }
+                self.draw_grid_view(layer, view, *dest, &clip);
+                continue;
+            }
             if let DrawCmd::Light(scene) = cmd {
                 // light covers everything drawn so far, including this layer's pixel run
                 if let Some(start) = run_start.take() {
@@ -125,7 +133,8 @@ impl CellBuffer {
                 DrawCmd::Shape { .. }
                 | DrawCmd::Points(_)
                 | DrawCmd::Image { .. }
-                | DrawCmd::Light(_) => {}
+                | DrawCmd::Light(_)
+                | DrawCmd::GridView { .. } => {}
                 DrawCmd::Glyph { pos, glyph } => {
                     self.put(*pos + off, *glyph, &clip);
                 }
@@ -271,6 +280,40 @@ impl CellBuffer {
                 c.fg = light(c.fg.to_rgb().unwrap_or(crate::DEFAULT_FG), l);
                 let bg = c.bg.and_then(|b| b.to_rgb()).unwrap_or(crate::DEFAULT_BG);
                 c.bg = Some(light(bg, l));
+            }
+        }
+    }
+
+    /// A 3D view in half-blocks (two square-ish pixels per cell), colours quantised to 32
+    /// levels per channel.
+    fn draw_grid_view(&mut self, layer: &Layer, view: &GridView, dest: (Vec2, Vec2), clip: &Rect) {
+        let off = Vec2::new(layer.offset.x as f32, layer.offset.y as f32);
+        let a = layer.space.to_cells(dest.0) + off;
+        let b = layer.space.to_cells(dest.0 + dest.1) + off;
+        let (x0, x1) = (a.x.min(b.x).round() as i32, a.x.max(b.x).round() as i32);
+        let (y0, y1) = (a.y.min(b.y).round() as i32, a.y.max(b.y).round() as i32);
+        let (w, h) = (x1 - x0, y1 - y0);
+        if w <= 0 || h <= 0 || w > 4096 || h > 4096 {
+            return;
+        }
+        let px = termarc_raycast::render(view, w as u32, 2 * h as u32);
+        let q = |c: [f32; 3]| {
+            let v = |l: f32| {
+                let s = linear_to_srgb(l.clamp(0.0, 1.0));
+                (((s * 31.0).round() / 31.0) * 255.0).round() as u8
+            };
+            Color::rgb(v(c[0]), v(c[1]), v(c[2]))
+        };
+        for cy in 0..h {
+            for cx in 0..w {
+                let p = Point::new(x0 + cx, y0 + cy);
+                if !clip.contains(p) {
+                    continue;
+                }
+                let Some(i) = self.idx(p) else { continue };
+                let top = px[((2 * cy) * w + cx) as usize];
+                let bottom = px[((2 * cy + 1) * w + cx) as usize];
+                self.cells[i] = Glyph::new('▀').fg(q(top)).bg(q(bottom));
             }
         }
     }

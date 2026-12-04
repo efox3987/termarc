@@ -235,3 +235,36 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn corner_ties_are_the_same_both_ways() {
+    // found by the symmetry proptest: this segment passes exactly through grid corners
+    let o = Occluders::new(12, 12);
+    o.set(6, 8, true);
+    let (a, b) = (v(4.5, 4.5), v(6.5, 10.5));
+    o.read(|d| assert_eq!(blocked(d, a, b), blocked(d, b, a)));
+}
+
+#[test]
+fn every_pair_of_cell_centres_is_symmetric() {
+    let mut rng = termarc_core::Rng::with_stream(7, 0);
+    for _ in 0..20 {
+        let o = Occluders::new(12, 12);
+        o.edit(|set| {
+            for y in 0..12 {
+                for x in 0..12 {
+                    set(x, y, rng.range(0, 10) < 3);
+                }
+            }
+        });
+        o.read(|d| {
+            for a in 0..144 {
+                for b in a + 1..144 {
+                    let pa = v((a % 12) as f32 + 0.5, (a / 12) as f32 + 0.5);
+                    let pb = v((b % 12) as f32 + 0.5, (b / 12) as f32 + 0.5);
+                    assert_eq!(blocked(d, pa, pb), blocked(d, pb, pa), "{pa:?} {pb:?}");
+                }
+            }
+        });
+    }
+}
