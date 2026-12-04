@@ -7,6 +7,7 @@
 //! All game logic lives in this library so it can be tested headlessly; `main.rs` only picks
 //! the terminal backend.
 
+pub mod audio;
 pub mod combat;
 pub mod components;
 pub mod items;
@@ -153,7 +154,8 @@ pub fn checksum(world: &World) -> u64 {
 
 /// Add Delve to an app (which must already have a backend).
 pub fn configure(app: App, seed: u64) -> App {
-    app.loop_mode(LoopMode::Reactive { max_wait: None })
+    audio::install(app)
+        .loop_mode(LoopMode::Reactive { max_wait: None })
         .checksum(checksum)
         .with_plugin(DefaultPlugins)
         .with_actions(state::actions())

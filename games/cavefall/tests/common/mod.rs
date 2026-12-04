@@ -82,8 +82,28 @@ impl Game {
 
     /// The test cave with `miners` stranded on the rescue pad.
     pub fn with_miners(miners: usize) -> Game {
+        Game::build(miners, App::headless(80, 24))
+    }
+
+    /// The test cave with its sound captured.
+    pub fn heard(
+        miners: usize,
+    ) -> (
+        Game,
+        std::sync::Arc<std::sync::Mutex<termarc::audio::Captured>>,
+    ) {
+        let cap = termarc::audio::Capture::new(48_000);
+        let handle = cap.handle();
+        let g = Game::build(
+            miners,
+            App::headless(80, 24).with_plugin(termarc::audio::AudioPlugin::new(cap)),
+        );
+        (g, handle)
+    }
+
+    fn build(miners: usize, base: App) -> Game {
         let clock = ManualClock::new();
-        let mut app = cavefall::configure(App::headless(80, 24).clock(clock.clone()), 1);
+        let mut app = cavefall::configure(base.clock(clock.clone()), 1);
         app.step().unwrap();
         let mut g = Game { app, clock };
         g.key(KeyCode::Enter);

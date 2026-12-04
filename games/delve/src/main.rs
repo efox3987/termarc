@@ -1,8 +1,12 @@
-//! Delve on the terminal. Usage: `delve [--gpu] [--lighting] [--seed N] [--record FILE | --replay FILE [--speed X]]`.
+//! Delve on the terminal. Usage: `delve [--gpu] [--lighting] [--seed N] [--mute] [--volume 0-100] [--record FILE | --replay FILE [--speed X]]`.
+//! Sound plays on the default device (silently without one, or with `--mute` or
+//! `TERMARC_AUDIO=off`).
 
 use termarc::prelude::*;
 
 fn main() -> termarc::Result<()> {
+    let mut mute = false;
+    let mut volume = 80u32;
     let mut seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(1, |d| d.as_secs());
@@ -35,6 +39,14 @@ fn main() -> termarc::Result<()> {
                         .ok_or_else(|| termarc::Error::config("--replay needs a file"))?,
                 );
             }
+            "--mute" => mute = true,
+            "--volume" => {
+                volume = args
+                    .next()
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .ok_or_else(|| termarc::Error::config("--volume needs a number 0-100"))?
+                    .min(100);
+            }
             "--speed" => {
                 speed = args.next().and_then(|s| s.parse().ok()).ok_or_else(|| {
                     termarc::Error::config("--speed needs a number (0 = as fast as possible)")
@@ -45,7 +57,7 @@ fn main() -> termarc::Result<()> {
             "--lighting" => lighting = true,
             "-h" | "--help" => {
                 println!(
-                    "delve [--gpu] [--lighting] [--seed N] [--record FILE | --replay FILE [--speed X]]   a termarc roguelike"
+                    "delve [--gpu] [--lighting] [--seed N] [--mute] [--volume 0-100] [--record FILE | --replay FILE [--speed X]]   a termarc roguelike"
                 );
                 return Ok(());
             }
@@ -78,7 +90,11 @@ fn main() -> termarc::Result<()> {
     } else if let Some(path) = &record {
         base = base.record_to(path);
     }
-    let mut app = delve::configure(base, seed);
+    let mut app = delve::configure(base.with_plugin(termarc::audio::plugin(mute)), seed);
+    app.world_mut()
+        .insert_resource(delve::audio::SoundSettings {
+            volume: volume as f32 / 100.0,
+        });
     if lighting {
         app.world_mut()
             .insert_resource(delve::lighting::Lighting(true));

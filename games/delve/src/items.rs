@@ -64,6 +64,7 @@ pub fn pick_up(world: &mut World) -> bool {
     world.remove::<Position>(item);
     world.insert_one(item, InBackpack { order });
     let name = name_of(world, item);
+    crate::audio::emit(world, crate::audio::Noise::Pickup);
     msg(
         world,
         format!("You pick up the {name}."),
@@ -116,6 +117,7 @@ pub fn use_item(world: &mut World, item: Entity) -> UseResult {
             }
             s.hp = (s.hp + amount).min(s.max_hp);
             drop(s);
+            crate::audio::emit(world, crate::audio::Noise::Potion);
             msg(
                 world,
                 "You drink the potion and feel better.",
@@ -139,6 +141,9 @@ pub fn use_item(world: &mut World, item: Entity) -> UseResult {
                 return UseResult::NotSpent;
             };
             let name = name_of(world, t);
+            if let Some(p) = world.get::<Position>(t).map(|p| p.0) {
+                crate::audio::emit(world, crate::audio::Noise::Lightning(p));
+            }
             msg(
                 world,
                 format!("A lightning bolt strikes the {name} for {damage}!"),
@@ -206,6 +211,7 @@ pub fn apply_targeted(world: &mut World, t: Targeting) -> bool {
     let consumed = match effect {
         Consumable::Fireball { damage, radius, .. } => {
             msg(world, "The fireball explodes!", Color::rgb(240, 120, 40));
+            crate::audio::emit(world, crate::audio::Noise::Fireball(t.cursor));
             crate::lighting::flash(world, t.cursor);
             let hit: Vec<(Entity, String)> = world
                 .query::<(Entity, &Position, &Name)>()
@@ -242,6 +248,7 @@ pub fn apply_targeted(world: &mut World, t: Targeting) -> bool {
             match target {
                 Some(m) => {
                     world.insert_one(m, Confused { turns });
+                    crate::audio::emit(world, crate::audio::Noise::Confuse(t.cursor));
                     let name = name_of(world, m);
                     msg(
                         world,
@@ -266,6 +273,7 @@ pub fn apply_targeted(world: &mut World, t: Targeting) -> bool {
 
 fn toggle_equip(world: &mut World, item: Entity, slot: Slot) -> UseResult {
     let name = name_of(world, item);
+    crate::audio::emit(world, crate::audio::Noise::Equip);
     if world.has::<Equipped>(item) {
         world.remove::<Equipped>(item);
         msg(world, format!("You remove the {name}."), Color::GREY);

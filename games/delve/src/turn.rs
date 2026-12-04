@@ -139,7 +139,13 @@ pub fn player_input(world: &mut World) {
                     true
                 }
                 Some(_) => false,
-                None => try_move(world, pl, to),
+                None => {
+                    let moved = try_move(world, pl, to);
+                    if moved {
+                        crate::audio::emit(world, crate::audio::Noise::Step);
+                    }
+                    moved
+                }
             }
         }
         Act::Wait => true,
@@ -163,6 +169,7 @@ pub fn player_input(world: &mut World) {
             let here = player_pos(world);
             if world.resource::<DungeonMap>().tiles[here] == Tile::Stairs {
                 let depth = world.resource::<GameMeta>().depth + 1;
+                crate::audio::emit(world, crate::audio::Noise::Stairs);
                 generate_level(world, depth);
                 msg(
                     world,

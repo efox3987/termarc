@@ -53,6 +53,16 @@ pub fn attack(world: &mut World, attacker: Entity, target: Entity) {
         Color::rgb(255, 120, 100)
     };
     msg(world, text, color);
+    if let Some(at) = world.get::<Position>(target).map(|p| p.0) {
+        crate::audio::emit(
+            world,
+            crate::audio::Noise::Hit {
+                at,
+                by_player: attacker_is_player,
+                hurt: dmg > 0,
+            },
+        );
+    }
     apply_damage(world, target, dmg, Some(attacker));
 }
 
@@ -83,6 +93,9 @@ pub fn kill(world: &mut World, e: Entity, source: Option<Entity>) {
     let pos = world.get::<Position>(e).map(|p| p.0);
     let xp = world.get::<XpValue>(e).map_or(0, |x| x.0);
     msg(world, format!("The {name} dies."), Color::rgb(255, 170, 60));
+    if let Some(p) = pos {
+        crate::audio::emit(world, crate::audio::Noise::Death(p));
+    }
     world.resource_mut::<TurnOrder>().0.remove(e);
     world.despawn(e);
     if let Some(p) = pos {
@@ -107,6 +120,9 @@ pub fn gain_xp(world: &mut World, amount: i32) {
         }
     }
     let final_level = world.get::<Experience>(p).expect("xp").level;
+    if levels > 0 {
+        crate::audio::emit(world, crate::audio::Noise::LevelUp);
+    }
     for i in 0..levels {
         let level = final_level - levels + 1 + i;
         {

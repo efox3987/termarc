@@ -4,6 +4,7 @@
 //! rubble), particles (exhaust, explosions) and record/replay. All gameplay runs in
 //! `FixedUpdate`, so sessions are deterministic and replayable.
 
+pub mod audio;
 pub mod camera;
 pub mod charges;
 pub mod level;
@@ -141,7 +142,7 @@ pub struct Effects {
 
 /// Add Cavefall to an app (which must already have a backend).
 pub fn configure(app: App, seed: u64) -> App {
-    let mut app = app
+    let mut app = audio::install(app)
         .loop_mode(LoopMode::Continuous { fps: 60 })
         .checksum(checksum)
         .with_plugin(DefaultPlugins)
