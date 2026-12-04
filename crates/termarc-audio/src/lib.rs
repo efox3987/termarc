@@ -22,13 +22,16 @@ mod mixer;
 mod output;
 mod plugin;
 pub mod realtime;
+mod sfx;
 mod sound;
+pub mod synth;
 pub mod wav;
 
 pub use mixer::{Bus, Command, Mixer, Params, Target, Tween, VoiceId, at_frame, render_offline};
 pub use output::{AudioOutput, Capture, Captured, NullOutput, Pump};
 pub use plugin::{Audio, AudioPlugin, AudioStats, Listener};
 pub use realtime::{Logged, Renderer, Sender};
+pub use sfx::{Preset, Sfx, SfxError};
 pub use sound::{LoopRange, Sound};
 
 /// The sample rate used when nothing else decides it (and by tests).

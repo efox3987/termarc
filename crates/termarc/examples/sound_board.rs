@@ -4,10 +4,12 @@
 //!
 //! - `a s d f g h j k`: a C major scale (sine with a short envelope)
 //! - `z`: a square blip, `x`: a noise burst, space: a chord
-//! - `l`: start/stop a looping hum, `+`/`-`: volume, `m`: mute
+//! - `1`-`9`, `0`: the sound-effect presets (blip, hit, explosion, laser, pickup, powerup,
+//!   jump, footstep, door, zap), each with a fresh seed
+//! - `l`: start/stop the looping hum preset, `+`/`-`: volume, `m`: mute
 #![allow(missing_docs)]
 
-use termarc::audio::{self, Bus, Params, Sound, Tween, VoiceId};
+use termarc::audio::{self, Bus, Params, Preset, Sound, Tween, VoiceId};
 use termarc::prelude::*;
 
 const RATE: u32 = 48_000;
@@ -35,6 +37,7 @@ struct Board {
     hum: Sound,
     humming: Option<VoiceId>,
     last: String,
+    seed: u64,
 }
 
 fn main() -> termarc::Result<()> {
@@ -52,12 +55,10 @@ fn main() -> termarc::Result<()> {
             0.4 * (1.0 - t / 0.4) * (rng.next_f32() * 2.0 - 1.0)
         })
         .named("noise"),
-        hum: Sound::from_fn(RATE, 1.0, |t| {
-            0.15 * (sine(110.0 * t) + 0.5 * sine(220.0 * t))
-        })
-        .named("hum"),
+        hum: Preset::Hum.sound(RATE, 0),
         humming: None,
         last: String::new(),
+        seed: 0,
     };
     App::new()
         .with_backend(TerminalBackend::new()?)
@@ -122,6 +123,17 @@ fn main() -> termarc::Result<()> {
                         let m = !audio.muted();
                         audio.set_muted(m);
                     }
+                    '0'..='9' => {
+                        let i = if c == '0' {
+                            9
+                        } else {
+                            c as usize - '1' as usize
+                        };
+                        let p = Preset::ALL[i];
+                        board.seed += 1;
+                        audio.play(&p.sound(RATE, board.seed));
+                        board.last = p.name().to_string();
+                    }
                     c => {
                         if let Some((_, s)) = board.scale.iter().find(|(k, _)| *k == c) {
                             audio.play(s);
@@ -147,6 +159,8 @@ fn main() -> termarc::Result<()> {
                 ),
                 String::new(),
                 "a s d f g h j k  scale    z blip   x noise   space chord".into(),
+                "1 blip 2 hit 3 explosion 4 laser 5 pickup 6 powerup 7 jump 8 step 9 door 0 zap"
+                    .into(),
                 "l loop hum   + - volume   m mute   q quit".into(),
                 String::new(),
                 format!("last: {}", board.last),
