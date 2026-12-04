@@ -13,7 +13,19 @@ use std::time::Duration;
 use termarc_core::{Error, Result, Size};
 use termarc_ecs::{Component, EventReader, Events, World};
 use termarc_input::{InputEvent, KeyEvent};
-use termarc_render::{Backend, Frame, FrameDue, HeadlessBackend, Steppable};
+use termarc_render::{Backend, BackendRequest, Frame, FrameDue, HeadlessBackend, Steppable};
+
+/// Requests for the backend (cursor grab, fullscreen, ...), applied after the frame is
+/// presented. Backends ignore requests they can't carry out, so games can push them freely.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct BackendRequests(pub Vec<BackendRequest>);
+
+impl BackendRequests {
+    /// Queue a request.
+    pub fn push(&mut self, r: BackendRequest) {
+        self.0.push(r);
+    }
+}
 
 /// Send this event to stop the app at the end of the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +180,7 @@ impl App {
             size: Size::new(80, 24),
         });
         world.insert_resource(Redraw::default());
+        world.insert_resource(BackendRequests::default());
         world.add_event::<InputEvent>();
         world.add_event::<AppExit>();
         App {
@@ -774,6 +787,12 @@ impl App {
         self.stages[Stage::Render.index()].run(w);
         if let Some(b) = &mut self.backend {
             b.present(&w.resource::<Frame>())?;
+            let requests = std::mem::take(&mut w.resource_mut::<BackendRequests>().0);
+            for r in &requests {
+                b.apply(r)?;
+            }
+        } else {
+            w.resource_mut::<BackendRequests>().0.clear();
         }
         self.stages[Stage::Last.index()].run(w);
 

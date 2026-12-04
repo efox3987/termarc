@@ -66,6 +66,26 @@ pub trait Backend: RenderBackend + InputBackend + Any {
     fn take_driver(&mut self) -> Option<Box<dyn EventLoopDriver>> {
         None
     }
+    /// Carry out a request from the game (see [`BackendRequest`]). Backends ignore what they
+    /// can't do; the default ignores everything.
+    fn apply(&mut self, request: &BackendRequest) -> Result<()> {
+        let _ = request;
+        Ok(())
+    }
+}
+
+/// Something a game asks of the platform, such as capturing the mouse for mouse-look.
+/// Games push these to the engine's `BackendRequests` resource; the engine hands them to
+/// [`Backend::apply`] after the frame is presented.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BackendRequest {
+    /// Lock the cursor to the window and report [`InputEvent::MouseMotion`] (`true`), or let
+    /// it go (`false`).
+    CursorGrab(bool),
+    /// Show or hide the cursor.
+    CursorVisible(bool),
+    /// Enter or leave fullscreen.
+    Fullscreen(bool),
 }
 
 /// When the app wants its next frame (see [`Steppable::frame_due`]).

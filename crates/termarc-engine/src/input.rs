@@ -54,6 +54,7 @@ pub struct Input {
     released: Vec<KeyCode>,
     mouse: Vec<MouseEvent>,
     mouse_pos: Option<Point>,
+    motion: (i32, i32),
     focused: bool,
     held: HashMap<KeyCode, Held>,
     mode: HoldMode,
@@ -68,6 +69,7 @@ impl Default for Input {
             released: Vec::new(),
             mouse: Vec::new(),
             mouse_pos: None,
+            motion: (0, 0),
             focused: true,
             held: HashMap::new(),
             mode: HoldMode::Repeat,
@@ -83,6 +85,7 @@ impl Input {
         self.keys.clear();
         self.mouse.clear();
         self.released.clear();
+        self.motion = (0, 0);
         self.now = now;
     }
 
@@ -131,6 +134,10 @@ impl Input {
             InputEvent::Mouse(m) => {
                 self.mouse_pos = Some(m.pos);
                 self.mouse.push(*m);
+            }
+            InputEvent::MouseMotion { dx, dy } => {
+                self.motion.0 = self.motion.0.saturating_add(*dx);
+                self.motion.1 = self.motion.1.saturating_add(*dy);
             }
             InputEvent::Focus(f) => {
                 self.focused = *f;
@@ -218,6 +225,11 @@ impl Input {
             KeyCode::Char(c) if !k.mods.ctrl && !k.mods.alt => Some(c),
             _ => None,
         })
+    }
+
+    /// Raw relative mouse motion summed over this frame (see `InputEvent::MouseMotion`).
+    pub fn mouse_motion(&self) -> (i32, i32) {
+        self.motion
     }
 
     /// Mouse events this frame.

@@ -180,3 +180,82 @@ fn quitting_with_ctrl_c_through_run() {
     let app = build(App::new().with_backend(backend));
     app.run().unwrap(); // ctrl+c exits before consuming the remaining keys
 }
+
+fn player_hash(w: &World) -> u64 {
+    let p = w
+        .query::<&Pos>()
+        .with::<Player>()
+        .single()
+        .map(|p| p.0)
+        .unwrap();
+    StateHash::new().u64(p.x as u64).u64(p.y as u64).finish()
+}
+
+/// The GPU renderer (offscreen) shows exactly the cell frames the headless backend
+/// produces, drawn as the CPU reference draws them.
+#[test]
+fn gpu_offscreen_renders_the_same_frames() {
+    let Some(gpu) = termarc_gpu::device::shared() else {
+        return;
+    };
+    let size = Size::new(20, 7);
+    let mut headless = build(App::headless(size.w, size.h));
+    let backend = termarc_gpu::OffscreenBackend::new(gpu, size.w, size.h, 14.0);
+    let mut on_gpu = build(App::new().with_backend(backend));
+    headless.step().unwrap();
+    on_gpu.step().unwrap();
+    for c in std::iter::once(None).chain("llllljjjkkhh".chars().map(Some)) {
+        if let Some(c) = c {
+            headless.press(c);
+            on_gpu.press(c);
+            headless.step().unwrap();
+            on_gpu.step().unwrap();
+        }
+        let want = headless
+            .backend::<HeadlessBackend>()
+            .unwrap()
+            .last_frame()
+            .clone();
+        let g = on_gpu
+            .backend_mut::<termarc_gpu::OffscreenBackend>()
+            .unwrap();
+        assert_eq!(g.last_frame(), &want, "same cells");
+        let reference = g.reference(&want);
+        let image = g.last_image().unwrap();
+        assert_eq!(
+            (image.width, image.height),
+            (reference.width, reference.height)
+        );
+        let d = termarc_gpu::reference::compare(&image.rgba, &reference.rgba, 2);
+        assert!(d.within(0.005), "GPU frame vs CPU reference: {d:?}");
+    }
+}
+
+/// A replay recorded on one backend verifies, checksum for checksum, on another.
+#[test]
+fn a_headless_recording_verifies_on_the_gpu_backend() {
+    let Some(gpu) = termarc_gpu::device::shared() else {
+        return;
+    };
+    let mut rec = build(App::headless(20, 7)).checksum(player_hash).record();
+    rec.step().unwrap();
+    for c in "lllljjhhhkkl".chars() {
+        rec.press(c);
+        rec.step().unwrap();
+    }
+    let recording = rec.recording().unwrap().clone();
+    let backend = termarc_gpu::OffscreenBackend::new(gpu, 31, 9, 12.0);
+    let mut play = build(App::new().with_backend(backend))
+        .checksum(player_hash)
+        .replay(
+            recording,
+            ReplayOptions {
+                speed: 0.0,
+                ..Default::default()
+            },
+        );
+    play.step_until(200, |a| a.has_exited()).unwrap();
+    let status = *play.world().resource::<ReplayStatus>();
+    assert!(status.finished, "{status:?}");
+    assert_eq!(status.diverged_at, None, "{status:?}");
+}

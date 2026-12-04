@@ -20,7 +20,7 @@ mod schedule;
 mod state;
 mod time;
 
-pub use app::{App, AppExit, Redraw, ScheduleTarget, Viewport};
+pub use app::{App, AppExit, BackendRequests, Redraw, ScheduleTarget, Viewport};
 pub use input::{Action, ActionMap, ActionState, HoldMode, HoldTiming, Input, keys};
 pub use plugin::{DefaultPlugins, ExitOnCtrlC, LogPlugin, Plugin};
 pub use replay::{FrameRecord, Recording, ReplayEnd, ReplayOptions, ReplayStatus, StateHash};

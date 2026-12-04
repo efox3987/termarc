@@ -10,9 +10,12 @@ pub mod cells;
 pub mod device;
 pub mod font;
 pub mod image_io;
+pub mod input;
+mod offscreen;
 pub mod procedural;
 pub mod reference;
 mod window;
 
 pub use device::{Gpu, Offscreen};
+pub use offscreen::{Image, OffscreenBackend};
 pub use window::{GpuBackend, GpuOptions};

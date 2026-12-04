@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-termarc = { path = "../../crates/termarc" }
+termarc = { path = "../../crates/termarc", features = ["gpu"] }
 
 [dev-dependencies]
 insta.workspace = true

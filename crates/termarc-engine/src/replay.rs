@@ -320,6 +320,9 @@ fn encode_event(s: &mut String, ev: &InputEvent) {
             }
             let _ = write!(s, ":{},{}", m.pos.x, m.pos.y);
         }
+        InputEvent::MouseMotion { dx, dy } => {
+            let _ = write!(s, "v{dx},{dy}");
+        }
         InputEvent::Resize(size) => {
             let _ = write!(s, "r{}x{}", size.w, size.h);
         }
@@ -398,6 +401,13 @@ fn decode_event(tok: &str) -> std::result::Result<InputEvent, String> {
                 pos: p,
                 mods,
             })
+        }
+        "v" => {
+            let (dx, dy) = body.split_once(',').ok_or("bad motion")?;
+            InputEvent::MouseMotion {
+                dx: dx.parse().map_err(|_| "bad dx")?,
+                dy: dy.parse().map_err(|_| "bad dy")?,
+            }
         }
         "r" => {
             let (w, h) = body.split_once('x').ok_or("bad size")?;
@@ -550,6 +560,7 @@ mod tests {
                 })
             }),
             (any::<u16>(), any::<u16>()).prop_map(|(w, h)| InputEvent::Resize(Size::new(w, h))),
+            (any::<i32>(), any::<i32>()).prop_map(|(dx, dy)| InputEvent::MouseMotion { dx, dy }),
             any::<bool>().prop_map(InputEvent::Focus),
             Just(InputEvent::CloseRequested),
         ]

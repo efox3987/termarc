@@ -264,6 +264,14 @@ pub enum InputEvent {
     KeyUp(KeyEvent),
     /// Mouse activity.
     Mouse(MouseEvent),
+    /// Raw relative mouse motion, in device units, independent of the cursor position (for
+    /// mouse-look). Only window backends send it; terminals can't report it.
+    MouseMotion {
+        /// Horizontal motion (right is positive).
+        dx: i32,
+        /// Vertical motion (down is positive).
+        dy: i32,
+    },
     /// The drawable area changed size.
     Resize(Size),
     /// Focus gained (`true`) or lost (`false`).

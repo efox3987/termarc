@@ -59,10 +59,10 @@ pub mod prelude {
         Bundle, Commands, Entity, EventReader, Events, Res, ResMut, With, Without, World,
     };
     pub use termarc_engine::{
-        Action, ActionMap, ActionState, App, AppExit, Clock, DefaultPlugins, HoldMode, Input,
-        IntoSystemConfig, Label, LoopMode, ManualClock, NextState, OnEnter, OnExit, Plugin,
-        Recording, Redraw, ReplayEnd, ReplayOptions, ReplayStatus, Stage, State, StateHash, Time,
-        Viewport, in_state, keys, resource_exists, state_in_stack,
+        Action, ActionMap, ActionState, App, AppExit, BackendRequests, Clock, DefaultPlugins,
+        HoldMode, Input, IntoSystemConfig, Label, LoopMode, ManualClock, NextState, OnEnter,
+        OnExit, Plugin, Recording, Redraw, ReplayEnd, ReplayOptions, ReplayStatus, Stage, State,
+        StateHash, Time, Viewport, in_state, keys, resource_exists, state_in_stack,
     };
     #[cfg(feature = "gpu")]
     pub use termarc_gpu::{GpuBackend, GpuOptions};
@@ -78,7 +78,7 @@ pub mod prelude {
         PhysicsPlugin, PhysicsSettings, RigidBody, Rubble, Terrain, Tile, blast, inertia,
     };
     pub use termarc_render::{
-        Backend, BorderStyle, BrailleCanvas, Camera, CellBuffer, ColorDepth, Frame,
+        Backend, BackendRequest, BorderStyle, BrailleCanvas, Camera, CellBuffer, ColorDepth, Frame,
         HalfBlockCanvas, HeadlessBackend, LayerMut, Line, Span, Style, ui,
     };
     #[cfg(feature = "term")]

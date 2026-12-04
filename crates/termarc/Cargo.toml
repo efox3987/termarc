@@ -25,6 +25,7 @@ termarc-gpu = { workspace = true, optional = true }
 
 [dev-dependencies]
 vt100 = "0.18"
+termarc-gpu.workspace = true
 insta.workspace = true
 
 [lints]

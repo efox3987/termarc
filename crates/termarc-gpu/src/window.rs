@@ -16,21 +16,22 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use termarc_core::{Error, Result, Size};
-use termarc_input::InputEvent;
+use termarc_input::{InputEvent, Modifiers, MouseButton};
 use termarc_render::{
-    Backend, Capabilities, CellBuffer, ColorDepth, EventLoopDriver, Frame, FrameDue, InputBackend,
-    RenderBackend, Steppable,
+    Backend, BackendRequest, Capabilities, CellBuffer, ColorDepth, EventLoopDriver, Frame,
+    FrameDue, InputBackend, RenderBackend, Steppable,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::WindowEvent;
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::cells::{CellPass, Layout};
 use crate::device::Gpu;
 use crate::font::{Fonts, cell_metrics};
+use crate::input::{MouseTracker, cell_at, translate_key};
 
 /// How the window starts out.
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +77,9 @@ struct WinState {
     error: Option<Error>,
     cells: Size,
     closed: bool,
+    mods: Modifiers,
+    mouse: MouseTracker,
+    grabbed: bool,
 }
 
 type Shared = Rc<RefCell<WinState>>;
@@ -108,6 +112,17 @@ impl WinState {
                 .floor()
                 .clamp(0.0, f32::from(u16::MAX)) as u16,
         )
+    }
+
+    /// Where the grid sits in the window right now.
+    fn layout(&self) -> Option<Layout> {
+        let s = self.surfaced.as_ref()?;
+        let (cw, ch) = self.cell_px();
+        Some(Layout::centred(
+            self.cells,
+            (cw as u32, ch as u32),
+            (s.config.width, s.config.height),
+        ))
     }
 
     fn resize(&mut self, px: PhysicalSize<u32>) {
@@ -207,10 +222,117 @@ impl WinState {
                     self.resize(px);
                 }
             }
-            WindowEvent::Focused(f) => self.events.push_back(InputEvent::Focus(f)),
+            WindowEvent::Focused(f) => {
+                if !f {
+                    self.mouse.release_all();
+                }
+                self.events.push_back(InputEvent::Focus(f));
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                let st = m.state();
+                self.mods = Modifiers {
+                    shift: st.shift_key(),
+                    ctrl: st.control_key(),
+                    alt: st.alt_key(),
+                };
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } => {
+                let unmodified = unmodified_key(&event);
+                let pressed = event.state == ElementState::Pressed;
+                if let Some(ev) = translate_key(&event.logical_key, &unmodified, self.mods, pressed)
+                {
+                    self.events.push_back(ev);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(layout) = self.layout() {
+                    let cell = cell_at(&layout, self.cells, position.x, position.y);
+                    if let Some(ev) = self.mouse.moved(cell, self.mods) {
+                        self.events.push_back(ev);
+                    }
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let b = match button {
+                    winit::event::MouseButton::Left => MouseButton::Left,
+                    winit::event::MouseButton::Right => MouseButton::Right,
+                    winit::event::MouseButton::Middle => MouseButton::Middle,
+                    _ => return,
+                };
+                if let Some(ev) = self
+                    .mouse
+                    .button(b, state == ElementState::Pressed, self.mods)
+                {
+                    self.events.push_back(ev);
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => f64::from(y),
+                    MouseScrollDelta::PixelDelta(p) => p.y / f64::from(self.cell_px().1),
+                };
+                let evs = self.mouse.wheel(lines, self.mods);
+                self.events.extend(evs);
+            }
             _ => {}
         }
     }
+
+    fn device_event(&mut self, event: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta } = event
+            && self.grabbed
+            && let Some(ev) = self.mouse.motion(delta.0, delta.1)
+        {
+            self.events.push_back(ev);
+        }
+    }
+
+    fn apply(&mut self, request: &BackendRequest) {
+        let Some(s) = &self.surfaced else { return };
+        match request {
+            BackendRequest::CursorGrab(true) => {
+                let ok = s
+                    .window
+                    .set_cursor_grab(CursorGrabMode::Locked)
+                    .or_else(|_| s.window.set_cursor_grab(CursorGrabMode::Confined));
+                self.grabbed = ok.is_ok();
+            }
+            BackendRequest::CursorGrab(false) => {
+                let _ = s.window.set_cursor_grab(CursorGrabMode::None);
+                self.grabbed = false;
+            }
+            BackendRequest::CursorVisible(v) => s.window.set_cursor_visible(*v),
+            BackendRequest::Fullscreen(f) => s
+                .window
+                .set_fullscreen(f.then_some(Fullscreen::Borderless(None))),
+        }
+    }
+}
+
+/// The key ignoring ctrl/alt, where the platform can tell us.
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "freebsd"
+))]
+fn unmodified_key(event: &winit::event::KeyEvent) -> winit::keyboard::Key {
+    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+    event.key_without_modifiers()
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "freebsd"
+)))]
+fn unmodified_key(event: &winit::event::KeyEvent) -> winit::keyboard::Key {
+    event.logical_key.clone()
 }
 
 /// The handler used while pumping (no app to drive).
@@ -222,6 +344,9 @@ impl ApplicationHandler for Pumped {
     }
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         self.0.borrow_mut().window_event(event);
+    }
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        self.0.borrow_mut().device_event(event);
     }
 }
 
@@ -258,6 +383,9 @@ impl GpuBackend {
                 error: None,
                 cells,
                 closed: false,
+                mods: Modifiers::NONE,
+                mouse: MouseTracker::default(),
+                grabbed: false,
             })),
             event_loop: None,
         })
@@ -375,6 +503,11 @@ impl Backend for GpuBackend {
         Ok(())
     }
 
+    fn apply(&mut self, request: &BackendRequest) -> Result<()> {
+        self.state.borrow_mut().apply(request);
+        Ok(())
+    }
+
     fn take_driver(&mut self) -> Option<Box<dyn EventLoopDriver>> {
         let event_loop = self.event_loop.take()?;
         Some(Box::new(WindowDriver {
@@ -432,6 +565,10 @@ impl ApplicationHandler for Runner<'_> {
 
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         self.state.borrow_mut().window_event(event);
+    }
+
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        self.state.borrow_mut().device_event(event);
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {

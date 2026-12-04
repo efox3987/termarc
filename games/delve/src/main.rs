@@ -1,4 +1,4 @@
-//! Delve on the terminal. Usage: `delve [--seed N] [--record FILE | --replay FILE [--speed X]]`.
+//! Delve on the terminal. Usage: `delve [--gpu] [--seed N] [--record FILE | --replay FILE [--speed X]]`.
 
 use termarc::prelude::*;
 
@@ -11,6 +11,7 @@ fn main() -> termarc::Result<()> {
     let mut record: Option<String> = None;
     let mut replay: Option<String> = None;
     let mut speed = 1.0f32;
+    let mut gpu = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -39,16 +40,24 @@ fn main() -> termarc::Result<()> {
                 })?;
             }
             "--debug-panic" => debug_panic = true,
+            "--gpu" => gpu = true,
             "-h" | "--help" => {
                 println!(
-                    "delve [--seed N] [--record FILE | --replay FILE [--speed X]]   a termarc roguelike"
+                    "delve [--gpu] [--seed N] [--record FILE | --replay FILE [--speed X]]   a termarc roguelike"
                 );
                 return Ok(());
             }
             other => return Err(termarc::Error::config(format!("unknown argument {other}"))),
         }
     }
-    let mut base = App::new().with_backend(TerminalBackend::new()?);
+    let mut base = if gpu {
+        App::new().with_backend(GpuBackend::with_options(GpuOptions {
+            title: "Delve".into(),
+            ..GpuOptions::default()
+        })?)
+    } else {
+        App::new().with_backend(TerminalBackend::new()?)
+    };
     if let Some(path) = &replay {
         let rec = Recording::load(path)?;
         if !seed_given {

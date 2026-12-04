@@ -1,5 +1,5 @@
 //! Cavefall on the terminal.
-//! Usage: `cavefall [--seed N] [--scores FILE] [--record FILE | --replay FILE [--speed X]]`.
+//! Usage: `cavefall [--gpu] [--seed N] [--scores FILE] [--record FILE | --replay FILE [--speed X]]`.
 //! High scores live in `$XDG_DATA_HOME/cavefall/scores` (or `~/.local/share/...`) unless
 //! `--scores` says otherwise; replays never touch them.
 
@@ -12,6 +12,7 @@ fn main() -> termarc::Result<()> {
     let mut seed_given = false;
     let (mut record, mut replay, mut speed) = (None::<String>, None::<String>, 1.0f32);
     let mut scores = cavefall::progress::HighScores::default_path();
+    let mut gpu = false;
     let mut args = std::env::args().skip(1);
     let need = |v: Option<String>, what: &str| {
         v.ok_or_else(|| termarc::Error::config(format!("{what} needs a value")))
@@ -32,16 +33,24 @@ fn main() -> termarc::Result<()> {
                     .parse()
                     .map_err(|_| termarc::Error::config("--speed needs a number"))?;
             }
+            "--gpu" => gpu = true,
             "-h" | "--help" => {
                 println!(
-                    "cavefall [--seed N] [--scores FILE] [--record FILE | --replay FILE [--speed X]]"
+                    "cavefall [--gpu] [--seed N] [--scores FILE] [--record FILE | --replay FILE [--speed X]]"
                 );
                 return Ok(());
             }
             other => return Err(termarc::Error::config(format!("unknown argument {other}"))),
         }
     }
-    let mut base = App::new().with_backend(TerminalBackend::new()?);
+    let mut base = if gpu {
+        App::new().with_backend(GpuBackend::with_options(GpuOptions {
+            title: "Cavefall".into(),
+            ..GpuOptions::default()
+        })?)
+    } else {
+        App::new().with_backend(TerminalBackend::new()?)
+    };
     if let Some(path) = &replay {
         let rec = Recording::load(path)?;
         if !seed_given {

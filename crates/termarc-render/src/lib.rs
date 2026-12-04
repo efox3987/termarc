@@ -25,8 +25,8 @@ pub mod svg;
 pub mod ui;
 
 pub use backend::{
-    Backend, Capabilities, ColorDepth, EventLoopDriver, FrameDue, HeadlessBackend, InputBackend,
-    RenderBackend, Steppable,
+    Backend, BackendRequest, Capabilities, ColorDepth, EventLoopDriver, FrameDue, HeadlessBackend,
+    InputBackend, RenderBackend, Steppable,
 };
 pub use buffer::{CONTINUATION, CellBuffer};
 pub use camera::Camera;
