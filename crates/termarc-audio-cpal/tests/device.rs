@@ -35,4 +35,7 @@ fn the_device_plays_a_tone_through_the_callback() {
     }
     assert_eq!(back, 1, "the device callback rendered the tone");
     eprintln!("rendered and returned after {:?}", start.elapsed());
+    let latency = out.latency().expect("the callback measured its latency");
+    eprintln!("device latency {latency:?}");
+    assert!(latency < Duration::from_millis(200), "{latency:?}");
 }

@@ -11,6 +11,9 @@ cargo run -p cavefall --release -- --seed 7 --record run.replay   # later: --rep
 Flags: `--seed N`, `--scores FILE` (default `$XDG_DATA_HOME/cavefall/scores`, else
 `~/.local/share/cavefall/scores`), `--record FILE`, `--replay FILE --speed X`.
 
+
+Sound: the engine hums with thrust and speed, charges boom where they land, rubble knocks as it falls, and the music deepens with the cave. `--mute` turns it off and `--volume 0-100` sets the level.
+
 ## Controls
 
 | Keys | Action |

@@ -76,6 +76,8 @@ pub struct Audio {
     stats: AudioStats,
     output: String,
     audible: bool,
+    device_latency: Option<Duration>,
+    mix_latency: Duration,
     mix: MixSettings,
     /// The song playing (to resume after a device restart) and the intensity.
     song: Option<Song>,
@@ -109,6 +111,8 @@ impl Audio {
             stats: AudioStats::default(),
             output: String::new(),
             audible: false,
+            device_latency: None,
+            mix_latency: Duration::ZERO,
             mix: MixSettings::default(),
             song: None,
             intensity: 0,
@@ -418,6 +422,18 @@ impl Audio {
         self.audible
     }
 
+    /// From a play call to hearing it, at most: a game frame (commands are sent once per
+    /// frame), the mixer's block and look-ahead, and the device's own latency (once the
+    /// device has reported it; `None` before that or with no device).
+    pub fn latency(&self) -> Option<Duration> {
+        self.device_latency.map(|d| d + self.mix_latency)
+    }
+
+    /// The device's latency alone (its buffer plus the system's delay), once known.
+    pub fn device_latency(&self) -> Option<Duration> {
+        self.device_latency
+    }
+
     /// Counters.
     pub fn stats(&self) -> AudioStats {
         self.stats
@@ -518,6 +534,10 @@ impl Audio {
         self.sender = Some(sender);
         self.output = output.name();
         self.audible = output.audible();
+        // the mixer's block, plus the limiter's look-ahead (1.5 ms)
+        self.mix_latency = Duration::from_secs_f64(
+            (crate::mixer::BLOCK as f64) / f64::from(self.rate.max(1)) + 0.0015,
+        );
         // a fresh mixer starts at full volume, with no music: resume the song (at this
         // output's rate) and the intensity
         self.applied_master = 1.0;
@@ -663,6 +683,7 @@ fn audio_frame(w: &mut World) {
         }
     }
     audio.flush();
+    audio.device_latency = driver.output.latency();
     if let Pump::Lost(why) = driver.output.pump(dt) {
         log::warn!(
             "audio: output lost ({why}); retrying in {:?}",

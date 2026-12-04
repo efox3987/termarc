@@ -9,7 +9,7 @@
 //! };
 //! ```
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,6 +27,8 @@ pub struct CpalOutput {
     stream: Option<cpal::Stream>,
     lost: Arc<AtomicBool>,
     why: Arc<Mutex<String>>,
+    /// The last callback's latency in nanoseconds (0 until the first callback).
+    latency: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for CpalOutput {
@@ -56,6 +58,7 @@ impl CpalOutput {
             stream: None,
             lost: Arc::default(),
             why: Arc::default(),
+            latency: Arc::default(),
         })
     }
 
@@ -93,10 +96,18 @@ impl CpalOutput {
         let mut scratch = vec![0.0f32; CHUNK * 2];
         let lost = self.lost.clone();
         let why = self.why.clone();
+        let latency = self.latency.clone();
+        let rate = f64::from(self.config.sample_rate.0);
         self.device
             .build_output_stream(
                 &self.config,
-                move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
+                move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
+                    // this buffer's length, plus how far ahead of playback the callback runs
+                    let ts = info.timestamp();
+                    let ahead = ts.playback.duration_since(&ts.callback).unwrap_or_default();
+                    let buffer = (out.len() / channels.max(1)) as f64 / rate;
+                    let nanos = (buffer * 1e9) as u64 + ahead.as_nanos() as u64;
+                    latency.store(nanos.max(1), Ordering::Relaxed);
                     // render in chunks of stereo, then spread over the device's channels
                     for frames in out.chunks_mut(CHUNK * channels) {
                         let n = frames.len() / channels;
@@ -140,6 +151,13 @@ impl AudioOutput for CpalOutput {
 
     fn audible(&self) -> bool {
         self.stream.is_some()
+    }
+
+    fn latency(&self) -> Option<std::time::Duration> {
+        match self.latency.load(Ordering::Relaxed) {
+            0 => None,
+            n => Some(std::time::Duration::from_nanos(n)),
+        }
     }
 
     fn start(&mut self, renderer: Renderer) -> Result<(), String> {

@@ -441,3 +441,92 @@ fn the_limiter_is_on_and_settings_survive_a_restart() {
         2
     );
 }
+
+/// A device that comes back at a different rate after being lost (a USB interface swapped
+/// for the speakers), and reports a latency once running.
+struct RateChanger {
+    rate: Rc<Cell<u32>>,
+    pumps: u32,
+    renderer: Option<Renderer>,
+    heard: Rc<Cell<f32>>,
+}
+impl AudioOutput for RateChanger {
+    fn rate(&self) -> u32 {
+        self.rate.get()
+    }
+    fn name(&self) -> String {
+        format!("changer at {}", self.rate.get())
+    }
+    fn start(&mut self, r: Renderer) -> Result<(), String> {
+        self.renderer = Some(r);
+        Ok(())
+    }
+    fn pump(&mut self, dt: Duration) -> Pump {
+        self.pumps += 1;
+        if self.pumps == 4 {
+            self.rate.set(44_100);
+            return Pump::Lost("device changed".into());
+        }
+        if let Some(r) = &mut self.renderer {
+            let frames = (dt.as_secs_f64() * f64::from(self.rate.get())) as usize;
+            let mut out = vec![0.0; frames * 2];
+            r.render(&mut out);
+            self.heard.set(self.heard.get().max(analysis::peak(&out)));
+            assert!(out.iter().all(|v| v.is_finite()));
+        }
+        Pump::Ok
+    }
+    fn latency(&self) -> Option<Duration> {
+        self.renderer.as_ref().map(|_| Duration::from_millis(10))
+    }
+}
+
+#[test]
+fn a_device_back_at_another_rate_gets_a_mixer_at_that_rate() {
+    let rate = Rc::new(Cell::new(48_000));
+    let heard = Rc::new(Cell::new(0.0));
+    let (mut app, clock) = app_with(RateChanger {
+        rate: rate.clone(),
+        pumps: 0,
+        renderer: None,
+        heard: heard.clone(),
+    });
+    // a looping sound made at 48 kHz, playing across the change
+    let s = tone(440.0, 0.5);
+    app.world_mut().resource_mut::<Audio>().play_with(
+        &s,
+        Params {
+            looped: true,
+            ..Default::default()
+        },
+    );
+    step(&mut app, &clock, 2, 100);
+    let (r0, lat) = {
+        let a = app.world().resource::<Audio>();
+        (
+            a.rate(),
+            a.latency().expect("the device reported its latency"),
+        )
+    };
+    assert_eq!(r0, 48_000);
+    assert!(
+        lat > Duration::from_millis(10) && lat < Duration::from_millis(20),
+        "{lat:?}"
+    );
+    step(&mut app, &clock, 20, 100);
+    {
+        let a = app.world().resource::<Audio>();
+        assert_eq!(a.stats().restarts, 1);
+        assert_eq!(
+            a.rate(),
+            44_100,
+            "the new mixer runs at the device's new rate"
+        );
+        assert_eq!(a.output_name(), "changer at 44100");
+    }
+    // a sound made at 48 kHz still plays (resampled by pitch) on the 44.1 kHz mixer
+    heard.set(0.0);
+    app.world_mut().resource_mut::<Audio>().play(&s);
+    step(&mut app, &clock, 3, 100);
+    assert!(heard.get() > 0.3, "{}", heard.get());
+}

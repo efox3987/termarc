@@ -31,6 +31,11 @@ pub trait AudioOutput: 'static {
     fn audible(&self) -> bool {
         false
     }
+    /// How long from rendering a sample to hearing it (the device buffer plus the system's
+    /// own delay), once known. Silent outputs have none.
+    fn latency(&self) -> Option<Duration> {
+        None
+    }
 }
 
 /// Plays nothing: commands are discarded. For tests, CI, `--mute`, and machines without a

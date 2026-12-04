@@ -337,6 +337,10 @@ pub struct Svf {
     rate: f32,
     ic1: f32,
     ic2: f32,
+    /// The coefficients for the last (cutoff, q): recomputed only when they change, so a
+    /// steady filter costs no `tan` per sample.
+    last: (f32, f32),
+    coef: [f32; 4],
 }
 
 impl Svf {
@@ -347,6 +351,8 @@ impl Svf {
             rate: rate as f32,
             ic1: 0.0,
             ic2: 0.0,
+            last: (f32::NAN, f32::NAN),
+            coef: [0.0; 4],
         }
     }
 
@@ -357,12 +363,16 @@ impl Svf {
         if self.kind == FilterKind::Off {
             return x;
         }
-        let f = freq.clamp(10.0, self.rate * 0.49);
-        let g = (std::f32::consts::PI * f / self.rate).tan();
-        let k = 1.0 / q.clamp(0.1, 50.0);
-        let a1 = 1.0 / (1.0 + g * (g + k));
-        let a2 = g * a1;
-        let a3 = g * a2;
+        if (freq, q) != self.last {
+            let f = freq.clamp(10.0, self.rate * 0.49);
+            let g = (std::f32::consts::PI * f / self.rate).tan();
+            let k = 1.0 / q.clamp(0.1, 50.0);
+            let a1 = 1.0 / (1.0 + g * (g + k));
+            let a2 = g * a1;
+            self.coef = [k, a1, a2, g * a2];
+            self.last = (freq, q);
+        }
+        let [k, a1, a2, a3] = self.coef;
         let v3 = x - self.ic2;
         let v1 = a1 * self.ic1 + a2 * v3;
         let v2 = self.ic2 + a2 * self.ic1 + a3 * v3;

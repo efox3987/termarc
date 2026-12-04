@@ -7,6 +7,9 @@ cargo run -p delve --release -- --seed 42
 cargo run -p delve --release -- --record run.replay      # later: --replay run.replay --speed 4
 ```
 
+
+Sound: every action has its sound, placed left or right of you, over a drone that grows darker with depth. `--mute` turns it off and `--volume 0-100` sets the level.
+
 ## Controls
 
 | Keys | Action |

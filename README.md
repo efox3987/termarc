@@ -8,7 +8,9 @@ backend decides what that becomes. termarc ships three backends:
   graphics, ray-traced lighting and a first-person 3D view
 - a headless backend that the tests run on
 
-It also has 2D physics with destructible terrain, particles, and deterministic record/replay.
+It also has 2D physics with destructible terrain, particles, deterministic record/replay, and
+**audio**: its own mixer with a synthesizer, generated music, effects, positional sound, and
+WAV/FLAC/OGG/MP3 playback.
 Three complete games are built on it, and all run in a terminal or a window:
 - [Delve](games/delve), a roguelike
 - [Cavefall](games/cavefall), a physics lander
@@ -41,6 +43,9 @@ cargo run -p deepcore --release -- --gpu       # ...in a window, with mouse-look
 cargo run -p cavefall --release -- --gpu       # every game takes --gpu
 cargo run -p cavefall --release -- --lighting  # ray-traced lighting in the terminal (Delve too)
 cargo run -p termarc-gpu --release --example gpu_bench  # GPU stress scenes against targets
+cargo run -p termarc --example sound_board     # the synthesizer's presets on keys 0-9
+cargo run -p termarc-audio --example song -- games/deepcore/music/core.song /tmp/core  # a song to WAVs, one per intensity
+cargo run -p deepcore --release -- --mute      # every game takes --mute and --volume 0-100
 cargo run -p termarc --example walker          # turn-based FOV demo
 cargo run -p termarc --example bouncing        # realtime fixed-timestep demo
 cargo run -p termarc --example canvas          # Braille particles + half-block sky
@@ -266,6 +271,49 @@ The CPU paths live in two crates, which are also the reference the GPU is tested
 | CPU light map, 320×192, 16 soft lights | 7.7 ms | 5 ms |
 | CPU 3D caster, 160×92 | 0.7 ms | |
 
+### Audio (`termarc-audio`)
+
+- **termarc's own mixer.** `Mixer::render(&mut [f32])` is the whole engine: pure and
+  deterministic, so the same commands always give bit-identical sound. The device callback
+  (cpal, in `termarc-audio-cpal`) calls it, and tests call it offline with `render_offline`.
+- **Real-time safe.** Commands reach the audio thread over a lock-free ring. Finished
+  sounds, streams and songs travel back on a second ring and are freed on the game thread.
+  A counting-allocator test renders a busy mix (64 voices, streams, music, every effect) and
+  asserts zero allocations and zero frees on the audio thread.
+- **Sounds:**
+  - Recorded audio: WAV, FLAC, OGG Vorbis, MP3 and AIFF via symphonia (`Audio::load`).
+    Long files stream from a worker thread (`Audio::stream_file`).
+  - Synthesized: `Sfx` recipes (oscillators, envelopes, filters, slides, arpeggios, ring
+    modulation, bitcrush) written as one line of text, such as
+    `wave=noise freq=700 slide=-1.2 release=1.1 filter=lowpass cutoff=2600`. Each seed gives
+    a slight variation.
+  - Every sound in the three games is a recipe, so there are no audio files.
+- **Music.** A tracker-like `.song` text format with patterns, instruments and drums, played
+  by a sequencer with sample-exact timing. Tracks are grouped into intensity layers that
+  fade in and out on bar lines; songs crossfade or switch on the bar.
+- **The mix:**
+  - buses (music, effects, UI, ambience), each with volume, a low-pass filter and an echo
+  - a Freeverb-style reverb, with sends per voice and per bus
+  - music ducking under loud effects
+  - a look-ahead master limiter that never clips
+- **Positional sound.** `play_at` takes a position, carrying range and occlusion (0..1).
+  The game decides occlusion, for example by counting walls; occluded sounds are muffled
+  and quieter. Voices follow the listener and their own moves.
+- **Never in the way:**
+  - Tests and headless apps are silent (`NullOutput`), or record exactly what played
+    (`Capture`).
+  - With no device, `--mute` or `TERMARC_AUDIO=off`, a game runs silently.
+  - A lost device is reopened with backoff, at whatever rate it comes back with.
+  - Replays play sound at 1× and are muted at other speeds.
+  - Sound never feeds back into game state: each game has a test asserting identical
+    checksums with and without it.
+- **Measured** on an Apple M4:
+  - 128 voices with reverb, echo, ducking, the limiter and a song cost **3.3% of one core**
+    (330 µs per 10 ms of 48 kHz stereo; `cargo bench -p termarc-audio`).
+  - From a play call to the speaker takes at most about **45 ms**: one game frame
+    (16.7 ms), the mixer's block and look-ahead (6.8 ms), and CoreAudio's default buffer
+    (21.3 ms, measured by the device callback). `Audio::latency()` reports it.
+
 ### Writing a backend
 
 A backend implements three small traits:
@@ -299,28 +347,32 @@ To write one (`termarc-gpu` is a full example):
 | `termarc-light` | 2D ray-traced lighting with soft shadows (the CPU tracer and reference) |
 | `termarc-raycast` | Grid-world 3D caster: heightfields, doors, sprites, lights, fog; shared `cast` |
 | `termarc-gpu` | wgpu window and offscreen backends: cell pass, glyph atlas, procedural glyphs, shapes, images, light compute, 3D view, CPU reference |
+| `termarc-audio` | Mixer, real-time rings, synthesizer and `Sfx` recipes, `.song` music and sequencer, effects, positional sound, decoding and streaming, the `Audio` plugin |
+| `termarc-audio-cpal` | The sound-device output (cpal) |
 | `termarc` | Facade crate and `prelude` |
 | [`games/delve`](games/delve) | The roguelike |
 | [`games/cavefall`](games/cavefall) | The lander |
 | [`games/deepcore`](games/deepcore) | The shooter |
 
-Only `termarc-term` depends on crossterm, and only `termarc-gpu` on wgpu and winit (behind the
-facade's `gpu` feature). CI fails the build if any of them turns up under another engine crate. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full design.
+Only `termarc-term` depends on crossterm, only `termarc-gpu` on wgpu and winit (behind the
+facade's `gpu` feature), and only `termarc-audio-cpal` on cpal (behind the facade's `sound`
+feature, on by default). CI fails the build if any of them turns up under another engine crate. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full design.
 
 ## Quality gate (`scripts/ci.sh`)
 
 Every change has to pass all of these:
 
 - `cargo fmt --check` and `clippy -D warnings`
-- About 530 tests: unit, property-based, model-based, snapshot, compile-fail, terminal-emulator
-  round trips, replays, and GPU-vs-CPU image comparisons. On Linux CI the GPU tests run on
+- About 680 tests: unit, property-based, model-based, snapshot, compile-fail, terminal-emulator
+  round trips, replays, GPU-vs-CPU image comparisons, and sound checked sample by sample
+  (spectra, levels, timing, and what each game plays). On Linux CI the GPU tests run on
   Mesa's software Vulkan driver and must not skip.
 - Release-mode soaks with invariants checked every frame: 100k frames of Delve played by an
   agent, 240k frames of Cavefall flown by a random pilot, replayed bit-exact, and Deepcore bots
   playing the decks and the arena
 - A playthrough of 150 generated Cavefall caves
 - rustdoc with `-D warnings`
-- The backend isolation check (crossterm, wgpu, winit)
+- The backend isolation check (crossterm, wgpu, winit, cpal)
 - Miri over the ECS
 
 Line coverage is about 95%.

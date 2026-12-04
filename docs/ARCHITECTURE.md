@@ -14,9 +14,10 @@
  termarc-core  termarc-input   termarc-term (crossterm)  ← the only crate that knows about a terminal
  termarc-grid (algorithms; depends only on core)        termarc-gpu (wgpu + winit) ← the only crate that knows about a GPU
  termarc-light (2D ray-traced lighting), termarc-raycast (3D grid caster): CPU references, used by render
+ termarc-audio (mixer, synth, music, effects, plugin)  termarc-audio-cpal (cpal) ← the only crate that knows about a sound device
 ```
 
-`scripts/ci.sh` fails if crossterm, wgpu or winit appear in the dependency tree of any engine crate
+`scripts/ci.sh` fails if crossterm, wgpu, winit or cpal appear in the dependency tree of any engine crate
 other than their own backend.
 
 ## Decoupling: extract → command list → backend present
@@ -288,3 +289,75 @@ cells, so it is identical on both backends.
 
 **Determinism.** A bot soak checks invariants every frame and determinism across runs, and
 the headless and GPU backends must produce identical state checksums.
+
+## Audio (`termarc-audio`, `termarc-audio-cpal`)
+
+```
+ game systems ──► Audio (resource): play / play_at / set / stop / music / listener / buses
+                    │  Stage::Last: flush pending commands (a full ring drops plays, defers the rest)
+                    ▼  rtrb SPSC ring (preallocated)
+ audio thread:  Renderer → Mixer::render
+                  ├─ voices: buffer or stream source, pitch (linear interp), fades, pan,
+                  │          spatial gain/pan per block, occlusion low-pass, reverb send
+                  ├─ sequencer: songs → synth/drum voices on the Music bus, intensity layers
+                  ├─ buses: Music · Sfx · Ui · Ambience → filter → delay (+ reverb send)
+                  ├─ ducker (Sfx level → Music gain) · reverb · master gain · limiter
+                  └─ retired sounds/streams/songs ──► return ring ──► freed on the game thread
+                    │
+        AudioOutput: CpalOutput (device) · NullOutput (silent) · Capture (tests: logs + samples)
+```
+
+**The mixer is pure.** It is plain data and maths, with no threads, clocks or I/O.
+- `render_offline(rate, voices, &[(frame, Command)], frames)` applies each command on its
+  exact frame.
+- Rendering in blocks of any size gives identical samples.
+- Every audio test is built on this, the same way the GPU work is built on its CPU
+  reference.
+
+**Determinism boundary.** The `Audio` resource only collects commands, and nothing on the
+audio side writes to the world. Games produce sound in one of two ways:
+- They observe state once per rendered frame. Cavefall does this entirely, and Deepcore
+  does it for creature modes, doors and pickups.
+- They push explicit events from gameplay into a queue owned by the sound system (Delve's
+  actions; Deepcore's shots and blasts).
+
+Either way, a test per game runs hundreds of frames with and without sound and compares the
+state checksums.
+
+**Real time.**
+- The audio thread never locks, allocates or frees. Pools, scratch buffers, effect delay
+  lines and the retired list are all sized in `Mixer::new`.
+- Sound data is `Arc<[f32]>`: playing clones the `Arc`, and finishing hands it back.
+- `tests/alloc.rs` asserts zero allocator calls per block under load.
+
+**Resilience.**
+- A failed open falls back to `NullOutput`.
+- A lost device is reopened with backoff (1 s doubling to 10 s). The new mixer runs at the
+  device's new rate, and the whole mix is re-sent to it: bus volumes, filters, delays,
+  sends, reverb, ducking, the limiter, the listener, the song and its intensity.
+- A stream that fails to decode part-way plays what it decoded and then ends; underruns play
+  silence and are counted.
+
+**Music.** A `.song` text file is compiled on the game thread into note events with exact
+frame offsets (`step_frame(k) = round(k * frames_per_step)`, so there is no drift).
+- Intensity changes wait for the next bar line and fade over a beat.
+- A song change can wait for the bar line and crossfades with equal power.
+
+**Positional sound.**
+- `Listener` holds a position plus forward and right vectors. `Listener::screen` is for
+  y-down grid worlds, and Deepcore's matches its camera.
+- Gain is `near / distance`, fading to silence between `far / 2` and `far`.
+- Pan is the sideways component of the direction, narrowing inside `near`.
+- Occlusion maps to a low-pass cutoff (20 kHz to 500 Hz) and up to half the gain.
+
+**Per game:**
+- **Deepcore:** occlusion counts the solid cells (at ear height) crossed between the player
+  and the source. Its three songs follow how many creatures hunt nearby.
+- **Cavefall:** pans on the x axis, and rate-limits rubble knocks with a token bucket. Its
+  music follows depth.
+- **Delve:** plays one sound per action, placed beside the player, over a drone that
+  deepens with depth.
+
+**Cost** (M4): 128 voices with every effect and a song take 330 µs per 10 ms, 3.3% of one
+core. Filter, pan and occlusion coefficients are cached against their last input, so a
+steady voice does no transcendental maths per sample.

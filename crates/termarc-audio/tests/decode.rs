@@ -295,3 +295,34 @@ fn stopping_a_stream_lets_its_producer_go() {
         "dropped on this thread: the producer sees it"
     );
 }
+
+#[test]
+fn a_stream_that_breaks_part_way_plays_what_it_could_and_ends() {
+    // a FLAC cut off mid-file, and one with garbage over its second half
+    let good = std::fs::read(fixture("tone440.flac")).unwrap();
+    let cut = temp("cut.flac");
+    std::fs::write(&cut, &good[..good.len() * 55 / 100]).unwrap();
+    let mangled = temp("mangled.flac");
+    let mut bytes = good.clone();
+    let half = bytes.len() / 2;
+    for (i, b) in bytes[half..].iter_mut().enumerate() {
+        *b = (i as u8).wrapping_mul(97) ^ 0x5a;
+    }
+    std::fs::write(&mangled, &bytes).unwrap();
+    for path in [cut, mangled] {
+        let stream = Stream::file(&path, RATE, None, 1.0).unwrap();
+        // longer than the file: the voice must end on its own
+        let out = render_stream(&stream, Params::default(), RATE as usize);
+        assert!(
+            out.iter().all(|v| v.is_finite() && v.abs() <= 1.0),
+            "{path:?}: garbage out"
+        );
+        assert!(stream.finished(), "{path:?}: the worker stopped");
+        let start = rms(&out[4_000..12_000]);
+        assert!(start > 0.1, "{path:?}: the good part played ({start})");
+        assert!(
+            out[out.len() - 4_000..].iter().all(|v| *v == 0.0),
+            "{path:?}: then silence"
+        );
+    }
+}

@@ -24,6 +24,13 @@ Flags:
 - `--scores FILE`: where high scores are kept. Default: `$XDG_DATA_HOME/deepcore/scores`, else `~/.local/share/deepcore/scores`.
 - `--record FILE`, `--replay FILE --speed X`: a replay starts the way the recording did and never touches the score table.
 
+
+Sound:
+- Every effect is synthesized: no audio files.
+- Creatures, shots and doors are heard where they are, and muffled behind walls.
+- The music follows the fight.
+- `--mute` turns it off, `--volume 0-100` sets the level, and `m` toggles the music in game.
+
 ## Controls
 
 | Keys | Action |
@@ -35,6 +42,7 @@ Flags:
 | `space` · `f` · left click | fire |
 | `1`–`4` · `Tab` · `z` | weapon |
 | `p` · `Esc` | pause |
+| `m` | music on · off |
 | `Enter` | confirm · next deck · retry |
 | `x` | quit |
 | `F3` | performance overlay (window only) |

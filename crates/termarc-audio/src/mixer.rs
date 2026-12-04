@@ -313,7 +313,7 @@ const MIN_FADE_SECONDS: f32 = 0.005;
 /// Notes the music player can sound at once.
 const MUSIC_VOICES: usize = 48;
 /// Frames rendered at a time (scratch buffers are this big).
-const BLOCK: usize = 256;
+pub(crate) const BLOCK: usize = 256;
 
 /// What a voice plays.
 enum Source {
@@ -392,6 +392,31 @@ struct Voice {
 
 /// Channel gains for `pan`: equal power with unity at the centre for mono sources, a balance
 /// control (turn down the far side) for stereo ones.
+/// [`pan_gains`], remembered for the last pan (pan rarely moves; cos and sin per sample
+/// would dominate the mix).
+struct PanCache {
+    pan: f32,
+    gains: (f32, f32),
+}
+
+impl PanCache {
+    fn new() -> PanCache {
+        PanCache {
+            pan: f32::NAN,
+            gains: (0.0, 0.0),
+        }
+    }
+
+    #[inline]
+    fn get(&mut self, mono: bool, pan: f32) -> (f32, f32) {
+        if pan != self.pan {
+            self.pan = pan;
+            self.gains = pan_gains(mono, pan);
+        }
+        self.gains
+    }
+}
+
 #[inline]
 fn pan_gains(mono: bool, pan: f32) -> (f32, f32) {
     if mono {
@@ -441,6 +466,8 @@ impl Voice {
                 let lr = sound.loop_range();
                 let frames = sound.frames();
                 let mono = sound.channels() == 1;
+                let mut pans = PanCache::new();
+                let mut cut = (f32::NAN, 0.0);
                 for f in start..n {
                     let i = *pos as usize;
                     if i >= frames {
@@ -458,12 +485,14 @@ impl Voice {
                     let mut r = r0 + (r1 - r0) * frac;
                     let o = occl.next();
                     if o > 0.0 {
-                        let cut = occlusion_cutoff(o);
-                        l = ofilter[0].next(l, cut, 0.707);
-                        r = ofilter[1].next(r, cut, 0.707);
+                        if o != cut.0 {
+                            cut = (o, occlusion_cutoff(o));
+                        }
+                        l = ofilter[0].next(l, cut.1, 0.707);
+                        r = ofilter[1].next(r, cut.1, 0.707);
                     }
                     let gain = volume.next() * env.next() * sgain.next() * occlusion_gain(o);
-                    let (gl, gr) = pan_gains(mono, pan.next());
+                    let (gl, gr) = pans.get(mono, pan.next());
                     let (ol, or) = (l * gain * gl, r * gain * gr);
                     out[f * 2] += ol;
                     out[f * 2 + 1] += or;
@@ -489,6 +518,7 @@ impl Voice {
                 let mut got = 0u64;
                 let mut missing = 0u64;
                 let mut alive = true;
+                let mut pans = PanCache::new();
                 for f in start..n {
                     let (l, r) = if reader.slots() >= 2 {
                         let l = reader.pop().unwrap_or(0.0);
@@ -504,7 +534,7 @@ impl Voice {
                     };
                     let o = occl.next();
                     let gain = volume.next() * env.next() * sgain.next() * occlusion_gain(o);
-                    let (gl, gr) = pan_gains(false, pan.next());
+                    let (gl, gr) = pans.get(false, pan.next());
                     let (ol, or) = (l * gain * gl, r * gain * gr);
                     out[f * 2] += ol;
                     out[f * 2 + 1] += or;
