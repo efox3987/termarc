@@ -62,6 +62,7 @@ pub fn draw(w: &mut World) {
 
     if w.get_resource::<Capabilities>().is_some_and(|c| c.pixels) {
         crate::pixels::draw_world(w, size, view, cam, ship, alpha);
+        crate::lighting::draw(w, size, view, cam, ship, alpha);
         draw_hud(w, ship, size, origin, view);
         draw_overlay(w, state, size);
         return;
@@ -152,6 +153,7 @@ pub fn draw(w: &mut World) {
     let mut frame = w.resource_mut::<Frame>();
     canvas.draw(&mut frame.layer(0), Point::new(0, 1));
     drop(frame);
+    crate::lighting::draw(w, size, view, cam, ship, alpha);
     draw_hud(w, ship, size, origin, view);
     draw_overlay(w, state, size);
 }

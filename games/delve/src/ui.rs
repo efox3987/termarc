@@ -79,6 +79,9 @@ pub fn draw_game(world: &mut World) {
         }
     }
     drop(map);
+    drop(frame);
+    crate::lighting::draw(world, &cam);
+    let mut frame = world.resource_mut::<Frame>();
     {
         let mut l = frame.layer(5);
         draw_panel(world, &mut l, panel);

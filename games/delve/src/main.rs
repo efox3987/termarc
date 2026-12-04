@@ -1,4 +1,4 @@
-//! Delve on the terminal. Usage: `delve [--gpu] [--seed N] [--record FILE | --replay FILE [--speed X]]`.
+//! Delve on the terminal. Usage: `delve [--gpu] [--lighting] [--seed N] [--record FILE | --replay FILE [--speed X]]`.
 
 use termarc::prelude::*;
 
@@ -12,6 +12,7 @@ fn main() -> termarc::Result<()> {
     let mut replay: Option<String> = None;
     let mut speed = 1.0f32;
     let mut gpu = false;
+    let mut lighting = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -41,9 +42,10 @@ fn main() -> termarc::Result<()> {
             }
             "--debug-panic" => debug_panic = true,
             "--gpu" => gpu = true,
+            "--lighting" => lighting = true,
             "-h" | "--help" => {
                 println!(
-                    "delve [--gpu] [--seed N] [--record FILE | --replay FILE [--speed X]]   a termarc roguelike"
+                    "delve [--gpu] [--lighting] [--seed N] [--record FILE | --replay FILE [--speed X]]   a termarc roguelike"
                 );
                 return Ok(());
             }
@@ -77,6 +79,10 @@ fn main() -> termarc::Result<()> {
         base = base.record_to(path);
     }
     let mut app = delve::configure(base, seed);
+    if lighting {
+        app.world_mut()
+            .insert_resource(delve::lighting::Lighting(true));
+    }
     app.set_recording_meta("game", "delve");
     app.set_recording_meta("seed", seed.to_string());
     if debug_panic {

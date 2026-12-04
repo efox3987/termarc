@@ -1,5 +1,5 @@
 //! Cavefall on the terminal.
-//! Usage: `cavefall [--gpu] [--seed N] [--scores FILE] [--record FILE | --replay FILE [--speed X]]`.
+//! Usage: `cavefall [--gpu] [--lighting | --no-lighting] [--seed N] [--scores FILE] [--record FILE | --replay FILE [--speed X]]`.
 //! High scores live in `$XDG_DATA_HOME/cavefall/scores` (or `~/.local/share/...`) unless
 //! `--scores` says otherwise; replays never touch them.
 
@@ -13,6 +13,7 @@ fn main() -> termarc::Result<()> {
     let (mut record, mut replay, mut speed) = (None::<String>, None::<String>, 1.0f32);
     let mut scores = cavefall::progress::HighScores::default_path();
     let mut gpu = false;
+    let mut lighting = None;
     let mut args = std::env::args().skip(1);
     let need = |v: Option<String>, what: &str| {
         v.ok_or_else(|| termarc::Error::config(format!("{what} needs a value")))
@@ -34,9 +35,11 @@ fn main() -> termarc::Result<()> {
                     .map_err(|_| termarc::Error::config("--speed needs a number"))?;
             }
             "--gpu" => gpu = true,
+            "--lighting" => lighting = Some(true),
+            "--no-lighting" => lighting = Some(false),
             "-h" | "--help" => {
                 println!(
-                    "cavefall [--gpu] [--seed N] [--scores FILE] [--record FILE | --replay FILE [--speed X]]"
+                    "cavefall [--gpu] [--lighting | --no-lighting] [--seed N] [--scores FILE] [--record FILE | --replay FILE [--speed X]]"
                 );
                 return Ok(());
             }
@@ -70,6 +73,10 @@ fn main() -> termarc::Result<()> {
         base = base.record_to(path);
     }
     let mut app = cavefall::configure(base, seed);
+    if let Some(on) = lighting {
+        app.world_mut()
+            .insert_resource(cavefall::lighting::Lighting(on));
+    }
     if replay.is_none()
         && let Some(path) = scores
     {

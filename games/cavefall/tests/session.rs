@@ -334,3 +334,46 @@ fn any_terminal_size() {
         visit(&mut app, &format!("{next:?}"));
     }
 }
+
+/// Lighting is visual only: a lit run keeps the exact game state of an unlit one, and the
+/// quantised lit terminal stays within a (larger) bandwidth budget.
+#[test]
+fn lighting_changes_nothing_but_colour() {
+    let buf = SharedBuf::default();
+    let backend = termarc::term::TerminalBackend::virtual_terminal(
+        buf.clone(),
+        Size::new(80, 24),
+        ColorDepth::TrueColor,
+    )
+    .with_keyboard_enhancement(true);
+    let (c1, c2) = (ManualClock::new(), ManualClock::new());
+    let mut lit = cavefall::configure(App::new().with_backend(backend).clock(c1.clone()), 4);
+    lit.world_mut()
+        .insert_resource(cavefall::lighting::Lighting(true));
+    let mut plain = cavefall::configure(App::headless(80, 24).clock(c2.clone()), 4);
+    let (mut p1, mut p2) = (Pilot::new(4), Pilot::new(4));
+    lit.step().unwrap();
+    plain.step().unwrap();
+    let mut sizes = Vec::new();
+    for frame in 0..1_200 {
+        p1.act(&mut lit);
+        p2.act(&mut plain);
+        c1.advance(STEP);
+        c2.advance(STEP);
+        let before = buf.0.lock().unwrap().len();
+        lit.step().unwrap();
+        plain.step().unwrap();
+        sizes.push(buf.0.lock().unwrap().len() - before);
+        assert_eq!(
+            cavefall::checksum(lit.world()),
+            cavefall::checksum(plain.world()),
+            "frame {frame}: lighting changed the game"
+        );
+    }
+    sizes.sort_unstable();
+    let avg = sizes.iter().sum::<usize>() / sizes.len();
+    let p95 = sizes[sizes.len() * 95 / 100];
+    eprintln!("cavefall lit 80x24: average {avg} B/frame, p95 {p95}");
+    assert!(avg < 4_000, "average {avg} bytes/frame");
+    assert!(p95 < 10_000, "95th percentile {p95} bytes/frame");
+}

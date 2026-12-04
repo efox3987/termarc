@@ -1,6 +1,7 @@
 use crate::pixels::{Image, ImageRect, PixelSpace, Points, Sampling, Shape};
 use crate::{BorderStyle, Camera, Style};
 use termarc_core::{Color, Glyph, Point, Rect, Size, Vec2};
+use termarc_light::LightScene;
 
 /// A single backend-agnostic drawing instruction, in layer-local coordinates.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +76,10 @@ pub enum DrawCmd {
         /// Filtering when scaled.
         sampling: Sampling,
     },
+    /// Light everything drawn beneath this command (within the layer's clip) with a
+    /// ray-traced light scene. Positions are in the layer's pixel units, one occluder cell
+    /// per unit.
+    Light(LightScene),
 }
 
 impl DrawCmd {
@@ -82,7 +87,7 @@ impl DrawCmd {
     pub fn is_pixels(&self) -> bool {
         matches!(
             self,
-            DrawCmd::Shape { .. } | DrawCmd::Points(_) | DrawCmd::Image { .. }
+            DrawCmd::Shape { .. } | DrawCmd::Points(_) | DrawCmd::Image { .. } | DrawCmd::Light(_)
         )
     }
 }
@@ -242,6 +247,10 @@ impl LayerMut<'_> {
             color,
             alpha,
         })
+    }
+    /// Light everything beneath (see [`DrawCmd::Light`]).
+    pub fn light(&mut self, scene: LightScene) -> &mut Self {
+        self.push(DrawCmd::Light(scene))
     }
     /// Draw a batch of dots.
     pub fn points(&mut self, points: Points) -> &mut Self {

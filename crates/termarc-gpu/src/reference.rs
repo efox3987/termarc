@@ -319,6 +319,17 @@ fn bilinear(d: &termarc_render::ImageData, t: (f32, f32)) -> [f32; 4] {
 /// `FrameRenderer` does, returning sRGB RGBA8 rows. Glyphs come from (and are added to)
 /// `glyphs`.
 pub fn render_frame(frame: &Frame, layout: Layout, glyphs: &mut Glyphs) -> Vec<u8> {
+    render_frame_with(frame, layout, glyphs, 1)
+}
+
+/// [`render_frame`] with light maps at least `light_down` pixels per texel (see
+/// [`crate::light::downscale_for`]).
+pub fn render_frame_with(
+    frame: &Frame,
+    layout: Layout,
+    glyphs: &mut Glyphs,
+    light_down: u32,
+) -> Vec<u8> {
     let (w, h) = layout.target;
     let mut canvas = Canvas::new(
         w,
@@ -370,12 +381,78 @@ pub fn render_frame(frame: &Frame, layout: Layout, glyphs: &mut Glyphs) -> Vec<u
             Band::Pixels(items) => {
                 for item in items {
                     let at = Placement::of(item.layer, &layout, frame.size());
+                    if let DrawCmd::Light(scene) = item.cmd {
+                        apply_light(&mut canvas, scene, &at, layout.target, light_down);
+                        continue;
+                    }
                     draw_pixel_cmd(&mut canvas, item.cmd, &at);
                 }
             }
         }
     }
     canvas.encode()
+}
+
+/// The CPU twin of the light pass: trace the same map, filter it the same way, then
+/// multiply (or add) every pixel in the clip.
+fn apply_light(
+    canvas: &mut Canvas,
+    scene: &termarc_render::LightScene,
+    at: &Placement,
+    target: (u32, u32),
+    min_down: u32,
+) {
+    let down = crate::light::downscale_for(at, min_down);
+    let (mw, mh) = crate::light::map_size(target, down);
+    let map = termarc_render::light::light_map(scene, mw, mh, |x, y| {
+        crate::light::texel_unit(at, down, x, y)
+    });
+    // the GPU stores the map as f16
+    let map: Vec<[f32; 3]> = map.iter().map(|t| t.map(f16_round)).collect();
+    let texel = |x: i32, y: i32| {
+        let x = x.clamp(0, mw as i32 - 1) as u32;
+        let y = y.clamp(0, mh as i32 - 1) as u32;
+        map[(y * mw + x) as usize]
+    };
+    let mix3 = |a: [f32; 3], b: [f32; 3], t: f32| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t);
+    let d = down.max(1) as f32;
+    let multiply = scene.mode == termarc_render::LightMode::Multiply;
+    for y in 0..canvas.h {
+        for x in 0..canvas.w {
+            let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+            if !inside_clip(at, cx, cy) {
+                continue;
+            }
+            let f = (cx / d - 0.5, cy / d - 0.5);
+            let (ix, iy) = (f.0.floor() as i32, f.1.floor() as i32);
+            let (tx, ty) = (f.0 - f.0.floor(), f.1 - f.1.floor());
+            let top = mix3(texel(ix, iy), texel(ix + 1, iy), tx);
+            let bot = mix3(texel(ix, iy + 1), texel(ix + 1, iy + 1), tx);
+            let l = mix3(top, bot, ty);
+            let i = (y * canvas.w + x) as usize;
+            let p = canvas.px[i];
+            let out = if multiply {
+                [0, 1, 2].map(|c| p[c] * l[c].clamp(0.0, 2.0))
+            } else {
+                [0, 1, 2].map(|c| p[c] + l[c].max(0.0))
+            };
+            canvas.px[i] = quantize([out[0].min(1.0), out[1].min(1.0), out[2].min(1.0), p[3]]);
+        }
+    }
+}
+
+/// Round to the nearest f16 value (normal range; light values are small and positive).
+fn f16_round(v: f32) -> f32 {
+    if v == 0.0 || !v.is_finite() {
+        return v;
+    }
+    let bits = v.to_bits();
+    // keep 10 mantissa bits, round to nearest even
+    let drop = 13;
+    let half = 1u32 << (drop - 1);
+    let lsb = (bits >> drop) & 1;
+    let r = (bits + half - 1 + lsb) & !((1u32 << drop) - 1);
+    f32::from_bits(r)
 }
 
 fn draw_pixel_cmd(canvas: &mut Canvas, cmd: &DrawCmd, at: &Placement) {

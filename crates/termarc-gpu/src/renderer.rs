@@ -10,6 +10,7 @@ use crate::device::{Gpu, srgb_to_linear_color};
 use crate::font::Fonts;
 use crate::frame::{Band, bands};
 use crate::images::{ImageInst, ImagePass, ImageUploads, image_inst};
+use crate::light::{LightPass, LightUploads};
 use crate::shapes::{Placement, Prim, ShapePass, push_cmd};
 
 /// One step of the draw plan, in order.
@@ -18,6 +19,7 @@ enum Step {
     Cells(usize),
     Shapes(Range<u32>),
     Image { inst: u32, id: u64 },
+    Light(usize),
 }
 
 /// What the last frame did.
@@ -37,6 +39,8 @@ pub struct FrameStats {
     pub cells: UploadStats,
     /// Image uploads.
     pub image_uploads: ImageUploads,
+    /// Light maps traced and occluder uploads.
+    pub lights: LightUploads,
 }
 
 /// Draws whole frames.
@@ -44,6 +48,8 @@ pub struct FrameRenderer {
     cells: CellPass,
     shapes: ShapePass,
     images: ImagePass,
+    lights: LightPass,
+    light_count: usize,
     buffers: Vec<CellBuffer>,
     prims: Vec<Prim>,
     verts: Vec<[f32; 2]>,
@@ -64,6 +70,8 @@ impl FrameRenderer {
             cells: CellPass::new(gpu, format, fonts, font_px),
             shapes: ShapePass::new(gpu, format),
             images: ImagePass::new(gpu, format),
+            lights: LightPass::new(gpu, format),
+            light_count: 0,
             buffers: Vec::new(),
             prims: Vec::new(),
             verts: Vec::new(),
@@ -82,6 +90,17 @@ impl FrameRenderer {
         self.cells.invalidate();
     }
 
+    /// The minimum pixels per light-map texel (default 1; the map is otherwise sized to
+    /// the occluder grid).
+    pub fn set_light_downscale(&mut self, down: u32) {
+        self.lights.down = down.max(1);
+    }
+
+    /// The minimum pixels per light-map texel.
+    pub fn light_downscale(&self) -> u32 {
+        self.lights.down
+    }
+
     /// Image textures currently held.
     pub fn image_textures(&self) -> usize {
         self.images.texture_count()
@@ -91,6 +110,7 @@ impl FrameRenderer {
     pub fn prepare(&mut self, gpu: &Gpu, frame: &Frame, layout: Layout) -> FrameStats {
         let bands = bands(frame);
         self.images.begin_frame();
+        self.lights.begin_frame();
         let mut stats = FrameStats {
             bands: bands.len(),
             ..Default::default()
@@ -104,6 +124,7 @@ impl FrameRenderer {
             self.verts.clear();
             self.insts.clear();
             stats.image_uploads = ImageUploads::default();
+            self.light_count = 0;
             let mut cell_band = 0;
             for (i, band) in bands.iter().enumerate() {
                 match band {
@@ -123,6 +144,20 @@ impl FrameRenderer {
                     Band::Pixels(items) => {
                         for item in items {
                             let at = Placement::of(item.layer, &layout, frame.size());
+                            if let DrawCmd::Light(scene) = item.cmd {
+                                let k = self.light_count;
+                                self.lights.prepare(
+                                    gpu,
+                                    k,
+                                    scene,
+                                    &at,
+                                    layout.target,
+                                    &mut stats.lights,
+                                );
+                                self.light_count += 1;
+                                self.plan.push(Step::Light(k));
+                                continue;
+                            }
                             if let DrawCmd::Image {
                                 image,
                                 dest,
@@ -154,6 +189,8 @@ impl FrameRenderer {
                 }
             }
             stats.cell_bands = cell_band;
+            // occluder uploads happen once (a second pass finds them current); maps per pass
+            stats.lights.maps = self.light_count;
             if self.cells.flushes() == flushes {
                 break;
             }
@@ -174,8 +211,14 @@ impl FrameRenderer {
                 Step::Cells(band) => self.cells.draw_band(*band, pass),
                 Step::Shapes(r) => self.shapes.draw(pass, r.clone()),
                 Step::Image { inst, id } => self.images.draw(pass, *inst, *id),
+                Step::Light(k) => self.lights.draw(pass, *k),
             }
         }
+    }
+
+    /// Record compute work the planned draws need (light tracing), before the render pass.
+    pub fn encode_compute(&self, enc: &mut wgpu::CommandEncoder) {
+        self.lights.encode(enc, self.light_count);
     }
 
     /// Prepare and draw `frame` into `target`, cleared to the default background first.
@@ -193,6 +236,7 @@ impl FrameRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame"),
             });
+        self.encode_compute(&mut enc);
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("frame"),

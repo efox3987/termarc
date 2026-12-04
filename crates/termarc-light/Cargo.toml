@@ -1,0 +1,21 @@
+[package]
+name = "termarc-light"
+description = "Ray-traced 2D lighting for termarc: grid occluders, soft shadows, a CPU tracer shared with the GPU."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+termarc-core.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "light"
+harness = false
+
+[lints]
+workspace = true

@@ -206,6 +206,7 @@ pub fn apply_targeted(world: &mut World, t: Targeting) -> bool {
     let consumed = match effect {
         Consumable::Fireball { damage, radius, .. } => {
             msg(world, "The fireball explodes!", Color::rgb(240, 120, 40));
+            crate::lighting::flash(world, t.cursor);
             let hit: Vec<(Entity, String)> = world
                 .query::<(Entity, &Position, &Name)>()
                 .with::<Stats>()

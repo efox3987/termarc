@@ -48,8 +48,8 @@ impl Default for SvgOptions {
             cell_w: 9.6,
             cell_h: 19.0,
             font_size: 16.0,
-            background: (12, 12, 16),
-            foreground: (204, 204, 204),
+            background: crate::DEFAULT_BG,
+            foreground: crate::DEFAULT_FG,
             font_family: "Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace".into(),
             padding: 12.0,
         }

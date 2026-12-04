@@ -403,3 +403,115 @@ fn frames_with_unchanged_images_compare_equal() {
     img.set(0, 0, [255, 255, 255, 255]);
     assert_ne!(a, draw(&img), "an edited image makes a different frame");
 }
+
+mod lighting {
+    use termarc_core::{Color, Glyph, Point, Rect, Size, Vec2};
+    use termarc_render::light::{Light, LightMode, LightScene, Occluders};
+    use termarc_render::{CellBuffer, Frame, PixelFallback, PixelSpace};
+
+    fn lit(scene: LightScene) -> CellBuffer {
+        let mut f = Frame::new(Size::new(20, 6));
+        f.layer(0).fill(
+            Rect::new(0, 0, 20, 6),
+            Glyph::new('.')
+                .fg(Color::rgb(200, 200, 200))
+                .bg(Color::rgb(100, 100, 100)),
+        );
+        f.layer(1)
+            .pixel_space(PixelSpace::cells(PixelFallback::HalfBlock))
+            .light(scene);
+        CellBuffer::rasterize(&f)
+    }
+
+    fn bg(b: &CellBuffer, x: i32, y: i32) -> (u8, u8, u8) {
+        b.get(Point::new(x, y))
+            .unwrap()
+            .bg
+            .unwrap()
+            .to_rgb()
+            .unwrap()
+    }
+
+    fn on_32_levels(v: u8) -> bool {
+        (0..32).any(|k| ((k as f32 / 31.0) * 255.0).round() as u8 == v)
+    }
+
+    #[test]
+    fn cells_are_lit_shadowed_and_quantised() {
+        let occ = Occluders::new(20, 6);
+        occ.edit(|set| {
+            for y in 0..6 {
+                set(10, y, true);
+            }
+        });
+        let mut s = LightScene::new(occ);
+        s.lights
+            .push(Light::point(Vec2::new(4.5, 3.5), 14.0).intensity(1.5));
+        let b = lit(s);
+        let near = bg(&b, 4, 3);
+        let far_same_side = bg(&b, 8, 3);
+        let behind = bg(&b, 13, 3);
+        assert!(near.0 > 100, "brightened by intensity > 1: {near:?}");
+        assert!(far_same_side.0 < near.0);
+        assert_eq!(behind, (0, 0, 0), "black ambient behind the wall");
+        for y in 0..6 {
+            for x in 0..20 {
+                let c = bg(&b, x, y);
+                assert!(
+                    on_32_levels(c.0) && on_32_levels(c.1) && on_32_levels(c.2),
+                    "{c:?}"
+                );
+                let fg = b.get(Point::new(x, y)).unwrap().fg.to_rgb().unwrap();
+                assert!(on_32_levels(fg.0), "{fg:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn add_mode_and_clip() {
+        let mut s = LightScene::new(Occluders::new(20, 6));
+        s.mode = LightMode::Add;
+        s.ambient = Color::rgb(60, 0, 0);
+        let mut f = Frame::new(Size::new(20, 6));
+        f.layer(0).fill(
+            Rect::new(0, 0, 20, 6),
+            Glyph::new(' ').bg(Color::rgb(0, 0, 80)),
+        );
+        f.layer_clipped(1, Rect::new(0, 0, 5, 6))
+            .pixel_space(PixelSpace::cells(PixelFallback::HalfBlock))
+            .light(s);
+        let b = CellBuffer::rasterize(&f);
+        let inside = bg(&b, 2, 2);
+        assert!(
+            inside.0 > 0 && inside.2 > 0,
+            "red added to blue: {inside:?}"
+        );
+        assert_eq!(bg(&b, 10, 2), (0, 0, 80), "outside the clip untouched");
+    }
+
+    #[test]
+    fn lights_cover_pixels_drawn_before_them() {
+        let mut s = LightScene::new(Occluders::new(20, 6));
+        s.ambient = Color::rgb(0, 0, 0);
+        let mut f = Frame::new(Size::new(20, 6));
+        f.layer(0)
+            .pixel_space(PixelSpace::cells(PixelFallback::HalfBlock))
+            .shape(
+                termarc_render::Shape::Rect {
+                    min: Vec2::new(0.0, 0.0),
+                    max: Vec2::new(20.0, 6.0),
+                    radius: 0.0,
+                    stroke: None,
+                },
+                Color::rgb(255, 255, 255),
+            )
+            .light(s);
+        let b = CellBuffer::rasterize(&f);
+        let g = b.get(Point::new(3, 3)).unwrap();
+        assert_eq!(
+            g.fg.to_rgb(),
+            Some((0, 0, 0)),
+            "the half-block fallback was darkened too"
+        );
+    }
+}

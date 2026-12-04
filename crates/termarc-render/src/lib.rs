@@ -21,6 +21,16 @@ mod camera;
 pub mod canvas;
 mod frame;
 pub mod pixels;
+
+/// Ray-traced lighting (re-exported from `termarc-light`).
+pub use termarc_light as light;
+pub use termarc_light::{Cone, Light, LightMode, LightScene, Occluders};
+
+/// The colour `Color::Reset` stands for as a foreground, where a backend must pick one
+/// (pixel renderers, SVG export, lighting).
+pub const DEFAULT_FG: (u8, u8, u8) = (204, 204, 204);
+/// The colour `Color::Reset` stands for as a background, where a backend must pick one.
+pub const DEFAULT_BG: (u8, u8, u8) = (12, 12, 16);
 mod style;
 pub mod svg;
 pub mod ui;

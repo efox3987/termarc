@@ -110,6 +110,7 @@ pub fn update(w: &mut World) {
 /// A blast at `at`: carve rock, drop what's unsupported, push bodies, and hurt anything close.
 /// A blast that reaches a plug of cracked rock shatters the whole plug to dust.
 pub fn detonate(w: &mut World, at: Vec2) {
+    crate::lighting::flash(w, at);
     let carved = blast(w, at, BLAST_RADIUS, BLAST_PUSH).carved;
     let fx = w.resource::<Effects>().clone();
     {

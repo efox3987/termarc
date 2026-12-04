@@ -13,6 +13,7 @@ pub mod frame;
 pub mod image_io;
 pub mod images;
 pub mod input;
+pub mod light;
 mod offscreen;
 pub mod procedural;
 pub mod reference;

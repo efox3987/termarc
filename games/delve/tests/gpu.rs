@@ -9,12 +9,25 @@ use termarc::prelude::*;
 
 #[test]
 fn runs_on_the_gpu_and_matches_the_reference() {
+    run(false, "delve-gpu.png");
+}
+
+#[test]
+fn torchlight_on_the_gpu_matches_the_reference() {
+    run(true, "delve-gpu-lit.png");
+}
+
+fn run(lit: bool, screenshot: &str) {
     let Some(gpu) = device::shared() else { return };
     let clock = ManualClock::new();
     let backend = OffscreenBackend::new(gpu, 100, 32, 14.0);
     let mut app = delve::configure(App::new().with_backend(backend).clock(clock.clone()), 3);
+    if lit {
+        app.world_mut()
+            .insert_resource(delve::lighting::Lighting(true));
+    }
     let keys = [
-        KeyEvent::new(KeyCode::Enter),
+        KeyEvent::char('n'),
         KeyEvent::char('l'),
         KeyEvent::char('j'),
         KeyEvent::char('l'),
@@ -40,7 +53,7 @@ fn runs_on_the_gpu_and_matches_the_reference() {
     if let Some(dir) = std::env::var_os("SCREENSHOT_DIR") {
         let g = app.backend::<OffscreenBackend>().unwrap();
         let img = g.last_image().unwrap();
-        let path = std::path::Path::new(&dir).join("delve-gpu.png");
+        let path = std::path::Path::new(&dir).join(screenshot);
         image_io::save_png(&path, img.width, img.height, &img.rgba).unwrap();
     }
 }

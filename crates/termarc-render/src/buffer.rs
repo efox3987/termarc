@@ -1,4 +1,6 @@
-use crate::{BrailleCanvas, DrawCmd, Frame, HalfBlockCanvas, Layer, PixelFallback};
+use crate::{
+    BrailleCanvas, DrawCmd, Frame, HalfBlockCanvas, Layer, LightMode, LightScene, PixelFallback,
+};
 use std::fmt::Write as _;
 use termarc_core::{Color, Glyph, Point, Rect, Size, Vec2};
 use unicode_width::UnicodeWidthChar;
@@ -104,6 +106,14 @@ impl CellBuffer {
         // command so draw order is kept
         let mut run_start = None;
         for (i, cmd) in layer.cmds.iter().enumerate() {
+            if let DrawCmd::Light(scene) = cmd {
+                // light covers everything drawn so far, including this layer's pixel run
+                if let Some(start) = run_start.take() {
+                    self.draw_pixels(layer, &layer.cmds[start..i], &clip);
+                }
+                self.apply_light(layer, scene, &clip);
+                continue;
+            }
             if cmd.is_pixels() {
                 run_start.get_or_insert(i);
                 continue;
@@ -112,7 +122,10 @@ impl CellBuffer {
                 self.draw_pixels(layer, &layer.cmds[start..i], &clip);
             }
             match cmd {
-                DrawCmd::Shape { .. } | DrawCmd::Points(_) | DrawCmd::Image { .. } => {}
+                DrawCmd::Shape { .. }
+                | DrawCmd::Points(_)
+                | DrawCmd::Image { .. }
+                | DrawCmd::Light(_) => {}
                 DrawCmd::Glyph { pos, glyph } => {
                     self.put(*pos + off, *glyph, &clip);
                 }
@@ -213,6 +226,52 @@ impl CellBuffer {
         }
         if let Some(start) = run_start {
             self.draw_pixels(layer, &layer.cmds[start..], &clip);
+        }
+    }
+
+    /// Light the cells in `clip` with `scene`, traced at each cell's centre (in the layer's
+    /// pixel units), and quantise the result to 32 levels per channel so that slowly
+    /// flickering light doesn't flood a terminal with colour changes.
+    fn apply_light(&mut self, layer: &Layer, scene: &LightScene, clip: &Rect) {
+        if clip.w <= 0 || clip.h <= 0 {
+            return;
+        }
+        let space = layer.space;
+        let off = Vec2::new(layer.offset.x as f32, layer.offset.y as f32);
+        let (cw, ch) = (clip.w as u32, clip.h as u32);
+        let map = termarc_light::light_map(scene, cw, ch, |x, y| {
+            let cell = Vec2::new(
+                clip.x as f32 + x as f32 + 0.5,
+                clip.y as f32 + y as f32 + 0.5,
+            );
+            space.to_units(cell - off)
+        });
+        let multiply = scene.mode == LightMode::Multiply;
+        let light = |c: (u8, u8, u8), l: [f32; 3]| {
+            let lit = |v: u8, l: f32| {
+                let lin = termarc_light::srgb_to_linear(f32::from(v) / 255.0);
+                let out = if multiply {
+                    lin * l.clamp(0.0, 2.0)
+                } else {
+                    lin + l.max(0.0)
+                };
+                let srgb = linear_to_srgb(out.clamp(0.0, 1.0));
+                // 32 levels per channel
+                let q = (srgb * 31.0).round() / 31.0;
+                (q * 255.0).round() as u8
+            };
+            Color::rgb(lit(c.0, l[0]), lit(c.1, l[1]), lit(c.2, l[2]))
+        };
+        for y in 0..ch {
+            for x in 0..cw {
+                let p = Point::new(clip.x + x as i32, clip.y + y as i32);
+                let Some(i) = self.idx(p) else { continue };
+                let l = map[(y * cw + x) as usize];
+                let c = &mut self.cells[i];
+                c.fg = light(c.fg.to_rgb().unwrap_or(crate::DEFAULT_FG), l);
+                let bg = c.bg.and_then(|b| b.to_rgb()).unwrap_or(crate::DEFAULT_BG);
+                c.bg = Some(light(bg, l));
+            }
         }
     }
 
@@ -489,6 +548,15 @@ impl PixelCanvas {
             PixelCanvas::Braille(b) => b.cell_glyph(col, row),
             PixelCanvas::HalfBlock(h) => h.cell_glyph(col, row),
         }
+    }
+}
+
+/// The sRGB transfer function (0..=1).
+fn linear_to_srgb(c: f32) -> f32 {
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
     }
 }
 

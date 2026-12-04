@@ -14,10 +14,7 @@ use crate::atlas::{AtlasTextures, GlyphKey, Glyphs};
 use crate::device::{Gpu, Offscreen};
 use crate::font::{FaceStyle, Fonts};
 
-/// Default foreground for `Color::Reset` (same as the SVG exporter's).
-pub const DEFAULT_FG: (u8, u8, u8) = (204, 204, 204);
-/// Default background for `Color::Reset` (same as the SVG exporter's).
-pub const DEFAULT_BG: (u8, u8, u8) = (12, 12, 16);
+pub use termarc_render::{DEFAULT_BG, DEFAULT_FG};
 
 /// Swap foreground and background.
 pub const FLAG_REVERSE: u32 = 1;
