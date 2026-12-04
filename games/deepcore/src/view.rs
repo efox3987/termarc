@@ -60,11 +60,26 @@ pub fn grid_view(w: &World, alpha: f32) -> GridView {
             fov: FOV,
         },
     );
-    v.ambient = Color::rgb(46, 46, 56);
+    v.ambient = deck.level.ambient;
     v.fog = Fog {
-        color: Color::rgb(6, 6, 10),
-        density: 0.07,
+        color: deck.level.fog.0,
+        density: deck.level.fog.1,
     };
+    // red emergency strobes: on for a third of each cycle
+    let now = w.resource::<Time>().elapsed.as_secs_f32();
+    if (now * 1.2).fract() < 0.35 {
+        for s in &deck.level.strobes {
+            let ceil = deck.world.cell(s.x, s.y).map_or(1.5, |c| c.ceil);
+            v.lights.push(
+                Light3::new(
+                    Vec3::new(s.x as f32 + 0.5, s.y as f32 + 0.5, ceil - 0.2),
+                    6.0,
+                )
+                .color(Color::rgb(255, 40, 30))
+                .intensity(1.6),
+            );
+        }
+    }
     v.samples = 8;
     for l in &deck.level.lamps {
         let ceil = deck.world.cell(l.x, l.y).map_or(1.5, |c| c.ceil);
@@ -190,8 +205,10 @@ pub fn grid_view(w: &World, alpha: f32) -> GridView {
     if since < 0.4 {
         let k = 1.0 - since / 0.4;
         let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * k) as u8;
-        v.ambient = Color::rgb(mix(46, 200), mix(46, 30), mix(56, 30));
-        v.fog.color = Color::rgb(mix(6, 90), 6, 10);
+        let (ar, ag, ab) = deck.level.ambient.to_rgb().unwrap_or((46, 46, 56));
+        let (fr, fg, fb) = deck.level.fog.0.to_rgb().unwrap_or((6, 6, 10));
+        v.ambient = Color::rgb(mix(ar, 200), mix(ag, 30), mix(ab, 30));
+        v.fog.color = Color::rgb(mix(fr, 90), fg, fb);
     }
     v
 }
@@ -319,6 +336,44 @@ pub fn draw(w: &mut World) {
             t,
             Style::fg(Color::rgb(255, 230, 160)).on(Color::rgb(30, 24, 18)),
         );
+    }
+    if state == GameState::DeckClear {
+        let lines = [
+            format!(" DECK {deck_n} CLEAR · {} ", name.to_uppercase()),
+            format!(
+                " kills {}/{}   secrets {}/{}   time {}:{:02} ",
+                tally.kills,
+                tally.total,
+                tally.found,
+                tally.secrets,
+                tally.time as u32 / 60,
+                tally.time as u32 % 60
+            ),
+            " Enter to take the lift down ".to_string(),
+        ];
+        for (i, t) in lines.iter().enumerate() {
+            let tx = (i32::from(size.w) - t.chars().count() as i32).max(0) / 2;
+            l.text(
+                Point::new(tx, i32::from(view_h) / 2 - 3 + i as i32),
+                t,
+                Style::fg(Color::WHITE).on(Color::rgb(20, 60, 40)),
+            );
+        }
+    }
+    if state == GameState::Victory {
+        let lines = [
+            " THE CORE IS SILENT ",
+            " The station is quiet again. For now. ",
+            " x to quit ",
+        ];
+        for (i, t) in lines.iter().enumerate() {
+            let tx = (i32::from(size.w) - t.chars().count() as i32).max(0) / 2;
+            l.text(
+                Point::new(tx, i32::from(view_h) / 2 - 3 + i as i32),
+                *t,
+                Style::fg(Color::WHITE).on(Color::rgb(60, 30, 50)),
+            );
+        }
     }
     if state == GameState::Dead {
         let t = " YOU DIED · Enter to try the deck again · x to quit ";

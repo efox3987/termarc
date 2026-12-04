@@ -143,12 +143,29 @@ pub fn step(w: &mut World) {
         let deck = w.resource::<Deck>();
         deck.world.read(|d| advance(&mut p, &mut c, d, dt))
     };
-    // doors you walk into open, if you have their keycard
+    // doors you walk into open, if you have their keycard (and the Warden's door stays
+    // sealed while it lives)
     let mut message = None;
+    let warden_alive = w
+        .get_resource::<crate::enemies::Enemies>()
+        .is_some_and(|es| {
+            es.0.iter()
+                .any(|e| e.kind == crate::enemies::Kind::Warden && e.alive())
+        });
+    let exits = w.resource::<Deck>().level.exits.clone();
+    let next_to_exit = |c: Point| {
+        exits
+            .iter()
+            .any(|e| (e.x - c.x).abs() + (e.y - c.y).abs() <= 1)
+    };
     {
         let mut doors = w.resource_mut::<Doors>();
         for cell in &bumped {
             if let Some(d) = doors.0.iter_mut().find(|d| d.cell == *cell) {
+                if warden_alive && next_to_exit(*cell) {
+                    message = Some("The shaft door is sealed while the Warden lives.".to_string());
+                    continue;
+                }
                 match d.key {
                     Some(k) if !p.keys[k as usize] => {
                         message = Some(format!("You need the {} keycard.", k.name()));

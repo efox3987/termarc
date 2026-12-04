@@ -33,6 +33,10 @@ pub enum GameState {
     Paused,
     /// The player died.
     Dead,
+    /// The deck is clear: its tally, then the next deck.
+    DeckClear,
+    /// Every deck is clear.
+    Victory,
 }
 
 /// Actions.
@@ -168,9 +172,15 @@ pub fn load_level(w: &mut World, level: level::Level, n: usize) {
     if w.get_resource::<combat::Arsenal>().is_none() {
         w.insert_resource(combat::Arsenal::default());
     }
+    let secrets = level.secrets();
     w.insert_resource(game::Tally {
         total: enemies.0.len() as u32,
+        secrets: secrets.len() as u32,
         ..Default::default()
+    });
+    w.insert_resource(game::Secrets {
+        found: vec![false; secrets.len()],
+        groups: secrets,
     });
     w.insert_resource(game::GameRng(Rng::with_stream(seed, n as u64)));
     w.insert_resource(items::Pickups::of(&level));
@@ -209,6 +219,10 @@ pub fn configure(app: App, seed: u64) -> App {
         .with_system(Stage::Update, pause_input)
         .with_system(Stage::Update, weapon_input)
         .with_system(Stage::Update, dead_input.run_if(in_state(GameState::Dead)))
+        .with_system(
+            Stage::Update,
+            clear_input.run_if(in_state(GameState::DeckClear)),
+        )
         .with_system(Stage::Update, grab_cursor)
         .with_system(Stage::Render, view::draw)
 }
@@ -260,7 +274,7 @@ fn pause_input(w: &mut World) {
         let next = match state {
             GameState::Playing => GameState::Paused,
             GameState::Paused => GameState::Playing,
-            GameState::Dead => return,
+            GameState::Dead | GameState::DeckClear | GameState::Victory => return,
         };
         w.resource_mut::<NextState<GameState>>().set(next);
     }
@@ -285,6 +299,25 @@ fn weapon_input(w: &mut World) {
         i
     };
     a.select(i);
+}
+
+/// After a deck: Enter goes on to the next (or to the victory screen after the last).
+fn clear_input(w: &mut World) {
+    if !w
+        .resource::<ActionState<Act>>()
+        .just_triggered(Act::Confirm)
+    {
+        return;
+    }
+    let n = w.resource::<Deck>().n;
+    if n >= level::DECKS.len() {
+        w.resource_mut::<NextState<GameState>>()
+            .set(GameState::Victory);
+    } else {
+        load_deck(w, n + 1);
+        w.resource_mut::<NextState<GameState>>()
+            .set(GameState::Playing);
+    }
 }
 
 /// After dying: Enter restarts the deck (with full health and the starting kit).
@@ -355,6 +388,11 @@ pub fn checksum(w: &World) -> u64 {
     if let Some(s) = w.get_resource::<combat::Shots>() {
         for p in &s.flying {
             h = h.f32(p.pos.x).f32(p.pos.y).f32(p.pos.z);
+        }
+    }
+    if let Some(s) = w.get_resource::<game::Secrets>() {
+        for f in &s.found {
+            h = h.u64(u64::from(*f));
         }
     }
     if let Some(items) = w.get_resource::<items::Pickups>() {

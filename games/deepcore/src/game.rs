@@ -14,7 +14,7 @@ use crate::{Controls, GameState, Toast};
 pub struct GameRng(pub Rng);
 
 /// Running totals for the deck (a resource).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Tally {
     /// Creatures killed.
     pub kills: u32,
@@ -22,6 +22,35 @@ pub struct Tally {
     pub total: u32,
     /// Cracked walls opened.
     pub breaches: u32,
+    /// Secrets on the deck.
+    pub secrets: u32,
+    /// Secrets found.
+    pub found: u32,
+    /// Seconds spent on the deck.
+    pub time: f32,
+}
+
+/// The deck's secrets: groups of cracked rock, and whether each is found (a resource).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Secrets {
+    /// Groups of cells.
+    pub groups: Vec<Vec<Point>>,
+    /// Found yet.
+    pub found: Vec<bool>,
+}
+
+impl Secrets {
+    /// Mark groups touched by `opened` as found; returns how many are new.
+    pub fn open(&mut self, opened: &[Point]) -> u32 {
+        let mut n = 0;
+        for (g, f) in self.groups.iter().zip(self.found.iter_mut()) {
+            if !*f && g.iter().any(|c| opened.contains(c)) {
+                *f = true;
+                n += 1;
+            }
+        }
+        n
+    }
 }
 
 /// Gravity on charges.
@@ -148,9 +177,16 @@ fn blast(w: &mut World, at: Vec3, nav: &Nav) {
     };
     let opened = combat::shatter(&mut w.resource_mut::<Deck>(), &cracked);
     if opened > 0 {
-        w.resource_mut::<Tally>().breaches += 1;
-        w.resource_mut::<Toast>()
-            .show("The cracked rock gives way!");
+        let new = w.resource_mut::<Secrets>().open(&cracked);
+        let mut t = w.resource_mut::<Tally>();
+        t.breaches += 1;
+        t.found += new;
+        drop(t);
+        w.resource_mut::<Toast>().show(if new > 0 {
+            "A secret! The cracked rock gives way."
+        } else {
+            "The cracked rock gives way!"
+        });
     }
     w.resource_mut::<Tally>().kills += kills;
     if self_damage > 0 {
@@ -275,6 +311,8 @@ fn creatures(w: &mut World, dt: f32, nav: &Nav) {
                 if smash {
                     let opened = combat::shatter(&mut w.resource_mut::<Deck>(), &[cell]);
                     if opened > 0 {
+                        let new = w.resource_mut::<Secrets>().open(&[cell]);
+                        w.resource_mut::<Tally>().found += new;
                         w.resource_mut::<Toast>()
                             .show("Something smashed through the rock!");
                     }
@@ -388,7 +426,12 @@ pub fn step(w: &mut World) {
         shots.flashes.retain(|f| f.age < 0.5);
     }
     w.resource_mut::<Player>().vitals.tick(dt);
+    w.resource_mut::<Tally>().time += dt;
     w.insert_resource(nav);
+    if w.resource::<Player>().exited {
+        w.resource_mut::<NextState<GameState>>()
+            .set(GameState::DeckClear);
+    }
     if w.resource::<Player>().vitals.health <= 0 {
         w.resource_mut::<NextState<GameState>>()
             .set(GameState::Dead);

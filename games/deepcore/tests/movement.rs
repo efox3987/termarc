@@ -218,7 +218,7 @@ fn hold(app: &mut App, clock: &ManualClock, c: Controls, frames: usize) {
 
 #[test]
 fn doors_open_when_walked_into_and_close_behind() {
-    let (mut app, clock) = app_with("map:\n#########\n#@..D...X\n#########\n");
+    let (mut app, clock) = app_with("map:\n#########\n#@..D...#\n#######X#\n");
     hold(&mut app, &clock, go(1.0, 0.0, 0.0), 150);
     let p = *app.world().resource::<Player>();
     assert!(p.pos.x > 5.0, "through the door: {:?}", p.pos);

@@ -4,6 +4,8 @@
 //! ; comments start with a semicolon
 //! name: Intake
 //! facing: east
+//! ambient: 46 46 56
+//! fog: 6 6 10 0.07
 //! map:
 //! #########
 //! #@..L..X#
@@ -19,7 +21,7 @@
 //! | `.` | floor; `,` grated floor; `:` floor under a high ceiling |
 //! | `1`–`4` | floor raised by a quarter unit per step |
 //! | `D` | door; `R` `B` `Y` keycard doors (red, blue, yellow) |
-//! | `L` | floor with a lamp above it |
+//! | `L` | floor with a lamp above it; `+` a red emergency strobe |
 //! | `@` | start; `X` exit |
 //! | lowercase | things: `c` crawler, `s` spitter, `b` brute, `w` the Warden; `h` health, `o` armour, `m` rivets, `g` shells, `e` cells, `q` charges; `r` `u` `y` keycards (red, blue, yellow); `p` scattergun, `z` arc cutter, `x` charge launcher |
 
@@ -174,6 +176,12 @@ pub struct Level {
     pub doors: Vec<(Point, Option<Key>)>,
     /// Lamps.
     pub lamps: Vec<Point>,
+    /// Red emergency strobes.
+    pub strobes: Vec<Point>,
+    /// Light everywhere.
+    pub ambient: Color,
+    /// Fog colour and density.
+    pub fog: (Color, f32),
     /// Exit cells.
     pub exits: Vec<Point>,
     /// Things to spawn.
@@ -188,6 +196,47 @@ impl Level {
         }
         self.tiles[(p.y * self.width + p.x) as usize]
     }
+    /// Groups of cracked rock (4-connected), each a secret to blast open.
+    pub fn secrets(&self) -> Vec<Vec<Point>> {
+        let cracked = |p: Point| self.tile(p) == Tile::Wall(Wall::Cracked);
+        let mut seen = vec![false; self.tiles.len()];
+        let mut groups = Vec::new();
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let p = Point::new(x, y);
+                let i = (y * self.width + x) as usize;
+                if seen[i] || !cracked(p) {
+                    continue;
+                }
+                let mut group = Vec::new();
+                let mut stack = vec![p];
+                seen[i] = true;
+                while let Some(q) = stack.pop() {
+                    group.push(q);
+                    for d in [
+                        Point::new(1, 0),
+                        Point::new(-1, 0),
+                        Point::new(0, 1),
+                        Point::new(0, -1),
+                    ] {
+                        let n = q + d;
+                        if n.x < 0 || n.y < 0 || n.x >= self.width || n.y >= self.height {
+                            continue;
+                        }
+                        let j = (n.y * self.width + n.x) as usize;
+                        if !seen[j] && cracked(n) {
+                            seen[j] = true;
+                            stack.push(n);
+                        }
+                    }
+                }
+                group.sort_by_key(|p| (p.y, p.x));
+                groups.push(group);
+            }
+        }
+        groups
+    }
+
     /// The door at `p`, if any.
     pub fn door_at(&self, p: Point) -> Option<Option<Key>> {
         self.doors.iter().find(|(d, _)| *d == p).map(|(_, k)| *k)
@@ -225,6 +274,8 @@ fn err(line: usize, col: usize, message: impl Into<String>) -> ParseError {
 pub fn parse(src: &str) -> Result<Level, ParseError> {
     let mut name = None;
     let mut facing = 0.0f32;
+    let mut ambient = Color::rgb(46, 46, 56);
+    let mut fog = (Color::rgb(6, 6, 10), 0.07f32);
     let mut map_at = None;
     let lines: Vec<&str> = src.lines().collect();
     for (i, raw) in lines.iter().enumerate() {
@@ -259,6 +310,34 @@ pub fn parse(src: &str) -> Result<Level, ParseError> {
                             format!("facing must be north, south, east or west, not {v:?}"),
                         ));
                     }
+                }
+            }
+            "ambient" | "fog" => {
+                let col = line.find(v).unwrap_or(0) + 1;
+                let nums: Vec<&str> = v.split_whitespace().collect();
+                let want = if k.trim() == "fog" { 4 } else { 3 };
+                if nums.len() != want {
+                    return Err(err(
+                        i + 1,
+                        col,
+                        format!("{} needs {want} numbers", k.trim()),
+                    ));
+                }
+                let byte = |s: &str| {
+                    s.parse::<u8>().map_err(|_| {
+                        err(i + 1, col, format!("{s:?} is not a number from 0 to 255"))
+                    })
+                };
+                let c = Color::rgb(byte(nums[0])?, byte(nums[1])?, byte(nums[2])?);
+                if want == 4 {
+                    let d = nums[3]
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|d| (0.0..=1.0).contains(d))
+                        .ok_or_else(|| err(i + 1, col, "fog density must be from 0 to 1"))?;
+                    fog = (c, d);
+                } else {
+                    ambient = c;
                 }
             }
             other => return Err(err(i + 1, 1, format!("unknown header {other:?}"))),
@@ -299,6 +378,9 @@ pub fn parse(src: &str) -> Result<Level, ParseError> {
         facing,
         doors: Vec::new(),
         lamps: Vec::new(),
+        strobes: Vec::new(),
+        ambient,
+        fog,
         exits: Vec::new(),
         things: Vec::new(),
     };
@@ -329,7 +411,15 @@ pub fn parse(src: &str) -> Result<Level, ParseError> {
                     ceiling: HIGH_CEILING,
                     grate: false,
                 },
-                '1'..='4' => floor(ch.to_digit(10).unwrap_or(0) as f32 * STEP),
+                '1'..='4' => {
+                    // a raised floor keeps the usual head room above it
+                    let h = ch.to_digit(10).unwrap_or(0) as f32 * STEP;
+                    Tile::Floor {
+                        height: h,
+                        ceiling: CEILING + h,
+                        grate: false,
+                    }
+                }
                 'D' | 'R' | 'B' | 'Y' => {
                     let key = match ch {
                         'R' => Some(Key::Red),
@@ -342,6 +432,10 @@ pub fn parse(src: &str) -> Result<Level, ParseError> {
                 }
                 'L' => {
                     level.lamps.push(p);
+                    floor(0.0)
+                }
+                '+' => {
+                    level.strobes.push(p);
                     floor(0.0)
                 }
                 'X' => {
@@ -376,7 +470,14 @@ pub fn parse(src: &str) -> Result<Level, ParseError> {
 }
 
 /// The decks, in order.
-pub const DECKS: &[&str] = &[include_str!("../levels/deck1.txt")];
+pub const DECKS: &[&str] = &[
+    include_str!("../levels/deck1.txt"),
+    include_str!("../levels/deck2.txt"),
+    include_str!("../levels/deck3.txt"),
+    include_str!("../levels/deck4.txt"),
+    include_str!("../levels/deck5.txt"),
+    include_str!("../levels/deck6.txt"),
+];
 
 /// Deck `n` (1-based), parsed.
 pub fn deck(n: usize) -> Level {
