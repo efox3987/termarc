@@ -24,7 +24,9 @@ mod mixer;
 mod output;
 mod plugin;
 pub mod realtime;
+mod sequencer;
 mod sfx;
+mod song;
 mod sound;
 mod stream;
 pub mod synth;
@@ -36,7 +38,11 @@ pub use mixer::{
 pub use output::{AudioOutput, Capture, Captured, NullOutput, Pump};
 pub use plugin::{Audio, AudioPlugin, AudioStats, Listener};
 pub use realtime::{Logged, Renderer, Sender};
+pub use sequencer::{MusicCommand, MusicState};
 pub use sfx::{Preset, Sfx, SfxError};
+pub use song::{
+    CompiledSong, Instrument, Note, Patch, Pattern, Song, SongError, SongRef, Track, parse_note,
+};
 pub use sound::{LoopRange, Sound};
 pub use stream::{Feeder, Stream};
 

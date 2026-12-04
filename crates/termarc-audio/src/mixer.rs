@@ -5,6 +5,8 @@ use std::sync::atomic::Ordering;
 
 use rtrb::Consumer;
 
+use crate::sequencer::{MusicCommand, MusicState, Sequencer};
+use crate::song::SongRef;
 use crate::sound::Sound;
 use crate::stream::{Shared, Stream};
 
@@ -194,6 +196,8 @@ pub enum Command {
         /// Seconds.
         fade: f32,
     },
+    /// Control the music player.
+    Music(MusicCommand),
 }
 
 /// A value moving linearly to a target, one step per frame.
@@ -243,6 +247,8 @@ impl Ramp {
 /// Frames for a click-free start and the shortest stop.
 const FADE_IN_FRAMES: u32 = 64;
 const MIN_FADE_SECONDS: f32 = 0.005;
+/// Notes the music player can sound at once.
+const MUSIC_VOICES: usize = 48;
 /// Frames rendered at a time (scratch buffers are this big).
 const BLOCK: usize = 256;
 
@@ -265,6 +271,7 @@ pub struct Retired(RetiredKind);
 enum RetiredKind {
     Sound(Sound),
     Stream(Consumer<f32>, Arc<Shared>),
+    Song(SongRef),
 }
 
 impl std::fmt::Debug for Retired {
@@ -272,6 +279,7 @@ impl std::fmt::Debug for Retired {
         f.write_str(match self.0 {
             RetiredKind::Sound(_) => "Retired(sound)",
             RetiredKind::Stream(..) => "Retired(stream)",
+            RetiredKind::Song(_) => "Retired(song)",
         })
     }
 }
@@ -439,6 +447,7 @@ pub struct Mixer {
     /// Sounds of finished or replaced voices, handed back by [`Mixer::take_retired`] so the
     /// last reference is never dropped (and freed) on the audio thread.
     retired: Vec<Retired>,
+    music: Sequencer,
 }
 
 impl std::fmt::Debug for Mixer {
@@ -465,6 +474,7 @@ impl Mixer {
             stolen: 0,
             dropped: 0,
             retired: Vec::with_capacity(max_voices * 2 + 16),
+            music: Sequencer::new(rate, MUSIC_VOICES),
         }
     }
 
@@ -491,6 +501,16 @@ impl Mixer {
     /// Whether voice `id` is playing.
     pub fn is_playing(&self, id: VoiceId) -> bool {
         self.voices.iter().flatten().any(|v| v.id == id)
+    }
+
+    /// What the music player is doing.
+    pub fn music_state(&self) -> MusicState {
+        self.music.state()
+    }
+
+    /// Songs refused (wrong sample rate) or replaced before they started.
+    pub fn music_refused(&self) -> u64 {
+        self.music.refused
     }
 
     /// Voices replaced by higher-priority sounds so far.
@@ -577,6 +597,7 @@ impl Mixer {
                     self.master.to(volume.max(0.0), frames);
                 }
             }
+            Command::Music(m) => self.music.apply(m),
             Command::StopAll { fade } => {
                 let frames = self.frames_for(fade.max(MIN_FADE_SECONDS));
                 for v in self.voices.iter_mut().flatten() {
@@ -708,6 +729,13 @@ impl Mixer {
                 if !alive && let Some(old) = self.voices[i].take() {
                     self.retire(old.source);
                 }
+            }
+        }
+        self.music.render(&mut self.scratch[Bus::Music.index()], n);
+        let Mixer { music, retired, .. } = self;
+        for song in music.take_finished() {
+            if retired.len() < retired.capacity() {
+                retired.push(Retired(RetiredKind::Song(song)));
             }
         }
         for f in 0..n {

@@ -332,3 +332,37 @@ fn the_default_output_respects_termarc_audio_off() {
     unsafe { std::env::remove_var("TERMARC_AUDIO") };
     let _ = VoiceId(0);
 }
+
+#[test]
+fn music_plays_through_the_plugin() {
+    use termarc::audio::{MusicCommand, Song};
+    let cap = Capture::new(RATE);
+    let heard = cap.handle();
+    let (mut app, clock) = app_with(cap);
+    let song = Song::parse(
+        "instrument a triangle sustain=1 volume=0.4\ntrack t a\npattern p 4\n  t: A4 - - -\norder p\nloop 0\n",
+    )
+    .unwrap();
+    {
+        let mut a = app.world_mut().resource_mut::<Audio>();
+        a.music(&song, 0.0);
+        a.set_intensity(2);
+        a.set_intensity(2); // unchanged: not sent again
+    }
+    step(&mut app, &clock, 30, 16);
+    let c = heard.lock().unwrap();
+    let music: Vec<_> = c
+        .log
+        .iter()
+        .filter_map(|l| match &l.command {
+            Command::Music(m) => Some(m.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(music.len(), 2, "{music:?}");
+    assert!(matches!(music[0], MusicCommand::Play { .. }));
+    assert_eq!(music[1], MusicCommand::Intensity(2));
+    let l = analysis::channel(&c.samples, 0);
+    assert!((analysis::dominant(&l[2_000..20_000], RATE, 300.0, 600.0, 1.0) - 440.0).abs() <= 2.0);
+    assert_eq!(app.world().resource::<Audio>().intensity(), 2);
+}

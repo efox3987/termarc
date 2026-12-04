@@ -10,8 +10,11 @@ use termarc_engine::{App, Plugin, ReplayOptions, ReplayStatus, Stage, Time};
 use crate::mixer::{Bus, Command, Mixer, Params, Tween, VoiceId};
 use crate::output::{AudioOutput, NullOutput, Pump};
 use crate::realtime::{Sender, channel};
+use crate::sequencer::MusicCommand;
+use crate::song::{Song, SongRef};
 use crate::sound::Sound;
 use crate::stream::Stream;
+use std::sync::Arc;
 
 /// Where the player hears from (for positional sound).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -51,6 +54,11 @@ pub struct Audio {
     stats: AudioStats,
     output: String,
     audible: bool,
+    /// The song playing (to resume after a device restart) and the intensity.
+    song: Option<Song>,
+    intensity: u8,
+    /// A stream playing as music, if any.
+    music_stream: Option<VoiceId>,
 }
 
 impl std::fmt::Debug for Audio {
@@ -78,6 +86,9 @@ impl Audio {
             stats: AudioStats::default(),
             output: String::new(),
             audible: false,
+            song: None,
+            intensity: 0,
+            music_stream: None,
         }
     }
 
@@ -151,6 +162,84 @@ impl Audio {
         loop_from: Option<f32>,
     ) -> Result<Stream, crate::decode::DecodeError> {
         Stream::file(path, self.rate, loop_from, 2.0)
+    }
+
+    /// Play `song` as the music, crossfading from what's playing over `fade` seconds (0 =
+    /// cut). It's prepared here, at the mixer's rate (drums are rendered), so call this at a
+    /// calm moment, not every frame.
+    pub fn music(&mut self, song: &Song, fade: f32) {
+        self.send_song(song, fade, false);
+    }
+
+    /// As [`Audio::music`], but the change waits for the current song's next bar line, so
+    /// the music keeps its beat.
+    pub fn music_at_bar(&mut self, song: &Song, fade: f32) {
+        self.send_song(song, fade, true);
+    }
+
+    fn send_song(&mut self, song: &Song, fade: f32, at_bar: bool) {
+        self.stop_music_stream(fade);
+        self.song = Some(song.clone());
+        self.pending.push(Command::Music(MusicCommand::Play {
+            song: SongRef(Arc::new(song.compile(self.rate))),
+            fade,
+            at_bar,
+        }));
+    }
+
+    /// Play a stream (a music file: see [`Audio::stream_file`]) as the music, fading out
+    /// whatever music played and fading the stream in over `fade` seconds.
+    pub fn music_stream(&mut self, stream: &Stream, fade: f32) {
+        self.stop_music_stream(fade);
+        if self.song.take().is_some() {
+            self.pending.push(Command::Music(MusicCommand::Stop {
+                fade,
+                at_bar: false,
+            }));
+        }
+        let id = self.play_stream(
+            stream,
+            Params {
+                bus: Bus::Music,
+                volume: 0.0,
+                priority: 255,
+                ..Default::default()
+            },
+        );
+        self.set(id, Tween::volume(1.0, fade));
+        self.music_stream = Some(id);
+    }
+
+    fn stop_music_stream(&mut self, fade: f32) {
+        if let Some(id) = self.music_stream.take() {
+            self.stop(id, fade);
+        }
+    }
+
+    /// Fade the music out (songs and music streams).
+    pub fn stop_music(&mut self, fade: f32) {
+        self.stop_music_stream(fade);
+        self.song = None;
+        self.pending.push(Command::Music(MusicCommand::Stop {
+            fade,
+            at_bar: false,
+        }));
+    }
+
+    /// Which music layers play: 0 (calm, only layer-0 tracks) to 3 (everything). Changes
+    /// happen on the next bar line, fading over a beat.
+    pub fn set_intensity(&mut self, level: u8) {
+        let level = level.min(3);
+        if level != self.intensity {
+            self.intensity = level;
+            self.pending
+                .push(Command::Music(MusicCommand::Intensity(level)));
+        }
+    }
+
+    /// The music intensity last set.
+    pub fn intensity(&self) -> u8 {
+        self.intensity
     }
 
     /// Fade voice `id` out over `fade` seconds.
@@ -280,8 +369,17 @@ impl Audio {
         self.sender = Some(sender);
         self.output = output.name();
         self.audible = output.audible();
-        // a fresh mixer starts at full volume
+        // a fresh mixer starts at full volume, with no music: resume the song (at this
+        // output's rate) and the intensity
         self.applied_master = 1.0;
+        self.music_stream = None;
+        if self.intensity != 0 {
+            self.pending
+                .push(Command::Music(MusicCommand::Intensity(self.intensity)));
+        }
+        if let Some(song) = self.song.clone() {
+            self.send_song(&song, 0.5, false);
+        }
     }
 }
 
