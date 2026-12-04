@@ -200,7 +200,9 @@ impl CellPass {
         let device = &gpu.device;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cells"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("cells.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("cells.wgsl"), include_str!("procedural.wgsl")).into(),
+            ),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cells"),

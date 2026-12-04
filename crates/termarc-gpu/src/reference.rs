@@ -6,11 +6,12 @@
 
 use termarc_render::CellBuffer;
 
-use crate::atlas::{self, GLYPH_ATLAS, GLYPH_COLOUR, Glyphs};
+use crate::atlas::{self, GLYPH_ATLAS, GLYPH_COLOUR, GLYPH_PROCEDURAL, Glyphs};
 use crate::cells::{
     self, CellGpu, FLAG_DIM, FLAG_REVERSE, FLAG_UNDERLINE, FLAG_WIDE_RIGHT, Layout, TEXT_CONTRAST,
 };
 use crate::device::srgb_to_linear;
+use crate::procedural;
 
 /// The linear→sRGB transfer function, per channel (0..=1).
 pub fn linear_to_srgb(c: f32) -> f32 {
@@ -69,7 +70,16 @@ pub fn shade(
         fg = mix(bg, fg, 0.6);
     }
     let mut col = bg;
-    if cell.glyph & GLYPH_ATLAS != 0 {
+    if cell.glyph & GLYPH_PROCEDURAL != 0 {
+        let n = procedural::coverage(
+            cell.glyph & 0x1f_ffff,
+            cell_size.0 as u32,
+            cell_size.1 as u32,
+            local.0 as u32,
+            local.1 as u32,
+        );
+        col = mix(bg, fg, n as f32 / 16.0);
+    } else if cell.glyph & GLYPH_ATLAS != 0 {
         let (sx, sy) = atlas::slot(cell.glyph);
         let mut tx = sx + local.0.floor() as u32;
         let ty = sy + local.1.floor() as u32;

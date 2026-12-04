@@ -146,11 +146,7 @@ fn glyphs_have_ink_and_styles_differ() {
     assert!(lower, "'g' has a descender below the baseline");
 }
 
-/// Characters G3 draws procedurally (box drawing, blocks, Braille, and the few geometric
-/// shapes the games use that JetBrains Mono lacks).
-fn procedural(c: char) -> bool {
-    matches!(c as u32, 0x2500..=0x259f | 0x2800..=0x28ff) || c == '♥'
-}
+use termarc_gpu::procedural::is_procedural as procedural;
 
 #[test]
 fn every_character_the_games_use_is_in_the_bundled_font() {

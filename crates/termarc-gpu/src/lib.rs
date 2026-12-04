@@ -10,6 +10,7 @@ pub mod cells;
 pub mod device;
 pub mod font;
 pub mod image_io;
+pub mod procedural;
 pub mod reference;
 mod window;
 

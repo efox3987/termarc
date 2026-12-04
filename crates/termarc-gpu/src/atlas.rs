@@ -257,6 +257,9 @@ impl Glyphs {
         if key.ch == ' ' {
             return 0;
         }
+        if crate::procedural::is_procedural(key.ch) {
+            return GLYPH_PROCEDURAL | key.ch as u32;
+        }
         if let Some(&c) = self.map.get(&key) {
             return c;
         }

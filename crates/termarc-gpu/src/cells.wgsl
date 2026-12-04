@@ -31,6 +31,7 @@ const FLAG_WIDE_RIGHT: u32 = 16u;
 
 const GLYPH_ATLAS: u32 = 0x20000000u;
 const GLYPH_COLOUR: u32 = 0x40000000u;
+const GLYPH_PROCEDURAL: u32 = 0x80000000u;
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -85,7 +86,11 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         fg = mix(bg, fg, 0.6);
     }
     var col = bg;
-    if (c.x & GLYPH_ATLAS) != 0u {
+    if (c.x & GLYPH_PROCEDURAL) != 0u {
+        let lp = vec2<u32>(floor(local));
+        let n = proc_coverage(c.x & 0x1fffffu, u32(u.cell.x), u32(u.cell.y), lp.x, lp.y);
+        col = mix(bg, fg, f32(n) / 16.0);
+    } else if (c.x & GLYPH_ATLAS) != 0u {
         var texel = vec2<i32>(i32(c.x & 0x1fffu), i32((c.x >> 13u) & 0x1fffu)) + vec2<i32>(floor(local));
         if (c.w & FLAG_WIDE_RIGHT) != 0u {
             texel.x += i32(u.cell.x);
