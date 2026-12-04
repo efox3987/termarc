@@ -9,9 +9,15 @@ rust-version.workspace = true
 [dependencies]
 termarc-core.workspace = true
 termarc-light.workspace = true
+# glTF 2.0 parsing and validation (no file or image loading: that's ours)
+gltf = { version = "1.4", default-features = false, features = ["utils", "names", "KHR_materials_emissive_strength"] }
+# PNG and JPEG textures inside models
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [dev-dependencies]
 proptest.workspace = true
+# PNG encoding for test models
+image = { version = "0.25", default-features = false, features = ["png"] }
 criterion = { version = "0.5", default-features = false }
 
 [[bench]]

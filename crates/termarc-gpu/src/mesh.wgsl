@@ -66,26 +66,14 @@ struct EnvMeta {
 @group(2) @binding(1) var<uniform> E: EnvMeta;
 
 struct VsIn {
+    @builtin(instance_index) instance: u32,
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) tangent: vec4<f32>,
     @location(4) density: f32,
-    @location(5) m0: vec4<f32>,
-    @location(6) m1: vec4<f32>,
-    @location(7) m2: vec4<f32>,
-    @location(8) m3: vec4<f32>,
-    @location(9) n0: vec4<f32>,
-    @location(10) n1: vec4<f32>,
-    @location(11) n2: vec4<f32>,
-    // linear base colour
-    @location(12) color: vec4<f32>,
-    // unlit, base texture, normal map, ARM map
-    @location(13) flags: vec4<f32>,
-    // roughness, metalness
-    @location(14) pbr: vec4<f32>,
-    // emitted light (linear × strength)
-    @location(15) emissive: vec4<f32>,
+    @location(5) joints: vec4<u32>,
+    @location(6) weights: vec4<f32>,
 };
 
 struct VsOut {
@@ -104,21 +92,31 @@ struct VsOut {
 
 @vertex
 fn vs_mesh(v: VsIn) -> VsOut {
-    let model = mat4x4<f32>(v.m0, v.m1, v.m2, v.m3);
-    let nm = mat3x3<f32>(v.n0.xyz, v.n1.xyz, v.n2.xyz);
-    let world = model * vec4<f32>(v.pos, 1.0);
+    let inst = instances[v.instance];
+    // skinning first (raster::setup_range), then the instance's transform
+    var pos = vec4<f32>(v.pos, 1.0);
+    var nrm = v.normal;
+    var tan = v.tangent.xyz;
+    if inst.skin.y != 0u {
+        let s = skin_matrix(inst.skin, v.joints, v.weights);
+        pos = s * pos;
+        nrm = (s * vec4<f32>(nrm, 0.0)).xyz;
+        tan = (s * vec4<f32>(tan, 0.0)).xyz;
+    }
+    let nm = mat3x3<f32>(inst.n0.xyz, inst.n1.xyz, inst.n2.xyz);
+    let world = inst.model * vec4<f32>(pos.xyz, 1.0);
     var o: VsOut;
     o.clip = G.view_proj * world;
     o.world = world.xyz;
-    o.normal = nm * v.normal;
+    o.normal = nm * nrm;
     o.uv = v.uv;
-    o.tangent = (model * vec4<f32>(v.tangent.xyz, 0.0)).xyz;
+    o.tangent = (inst.model * vec4<f32>(tan, 0.0)).xyz;
     o.tangent_w = v.tangent.w;
     o.density = v.density;
-    o.color = v.color;
-    o.flags = v.flags;
-    o.pbr = v.pbr;
-    o.emissive = v.emissive;
+    o.color = inst.color;
+    o.flags = inst.flags;
+    o.pbr = inst.pbr;
+    o.emissive = inst.emissive;
     return o;
 }
 
@@ -416,8 +414,24 @@ fn atmosphere(color: vec3<f32>, p: vec3<f32>, x: u32, y: u32) -> vec3<f32> {
 
 // ---- the fragment: raster::draw_band
 
+// Opaque materials: no discard anywhere, so tile-based GPUs can skip hidden fragments.
 @fragment
 fn fs_mesh(i: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(shade(i).rgb, 1.0);
+}
+
+// Materials whose texture can cut pixels out.
+@fragment
+fn fs_mesh_cutout(i: VsOut) -> @location(0) vec4<f32> {
+    let c = shade(i);
+    if c.a < 0.0 {
+        discard;
+    }
+    return c;
+}
+
+// The pixel's colour, or alpha −1 where the base texture cuts it out.
+fn shade(i: VsOut) -> vec4<f32> {
     let eye = G.eye.xyz;
     let world = i.world;
     let dist = length(world - eye);
@@ -426,7 +440,7 @@ fn fs_mesh(i: VsOut) -> @location(0) vec4<f32> {
         if i.flags.y > 0.5 {
             let s = sample_tex(tex_base, i.uv, texture_lod(i.density, tex_size(tex_base), dist, 1.0));
             if s.a < 0.5 {
-                discard;
+                return vec4<f32>(0.0, 0.0, 0.0, -1.0);
             }
             c = c * s.rgb;
         }
@@ -438,7 +452,7 @@ fn fs_mesh(i: VsOut) -> @location(0) vec4<f32> {
     if i.flags.y > 0.5 {
         let s = sample_tex(tex_base, i.uv, texture_lod(i.density, tex_size(tex_base), dist, ndv));
         if s.a < 0.5 {
-            discard;
+            return vec4<f32>(0.0, 0.0, 0.0, -1.0);
         }
         albedo = albedo * s.rgb;
     }

@@ -18,17 +18,23 @@
 //!
 //! Axes match the rest of termarc's 3D: right-handed, x east, y north, **z up**.
 
+pub mod anim;
+pub mod assets;
 pub mod env;
 pub mod hdr;
+pub mod lod;
+pub mod model;
 pub mod post;
 pub mod prims;
 pub mod raster;
+pub mod rig;
 pub mod shade;
 pub mod shadow;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub use anim::{Animator, BakedAnim, Clip, Pose, Skeleton, Skinning};
 pub use env::Environment;
 pub use shade::Shading;
 pub use termarc_core::{Color, Mat4, Quat, Vec3, Vec4};
@@ -38,6 +44,9 @@ static IDS: AtomicU64 = AtomicU64::new(1);
 fn next_id() -> u64 {
     IDS.fetch_add(1, Ordering::Relaxed)
 }
+
+/// Per-vertex joints and weights.
+type SkinData = (Vec<[u16; 4]>, Vec<[f32; 4]>);
 
 /// One vertex.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,6 +73,10 @@ pub struct Mesh {
     pub tangents: Vec<Vec4>,
     /// Per-vertex texture density: UV units per world unit (for picking mip levels).
     pub density: Vec<f32>,
+    /// Per-vertex skin joints (empty for rigid meshes).
+    pub joints: Vec<[u16; 4]>,
+    /// Per-vertex skin weights, summing to 1 (empty for rigid meshes).
+    pub weights: Vec<[f32; 4]>,
     /// Axis-aligned bounds (min, max).
     pub bounds: (Vec3, Vec3),
 }
@@ -72,7 +85,7 @@ impl Mesh {
     /// A mesh (indices out of range are dropped with their triangle). Tangents and texture
     /// density are derived from the UVs.
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>) -> Arc<Mesh> {
-        Mesh::build(vertices, indices, None)
+        Mesh::build(vertices, indices, None, None)
     }
 
     /// A mesh with its own tangents (from a model file).
@@ -81,10 +94,46 @@ impl Mesh {
         indices: Vec<u32>,
         tangents: Vec<Vec4>,
     ) -> Arc<Mesh> {
-        Mesh::build(vertices, indices, Some(tangents))
+        Mesh::build(vertices, indices, Some(tangents), None)
     }
 
-    fn build(vertices: Vec<Vertex>, indices: Vec<u32>, tangents: Option<Vec<Vec4>>) -> Arc<Mesh> {
+    /// A skinned mesh: up to four joints per vertex with weights (normalised to sum to 1; a
+    /// vertex with no weight follows joint 0). Tangents are derived unless given.
+    pub fn skinned(
+        vertices: Vec<Vertex>,
+        indices: Vec<u32>,
+        joints: Vec<[u16; 4]>,
+        weights: Vec<[f32; 4]>,
+        tangents: Option<Vec<Vec4>>,
+    ) -> Arc<Mesh> {
+        Mesh::build(vertices, indices, tangents, Some((joints, weights)))
+    }
+
+    /// Whether the mesh is skinned.
+    pub fn is_skinned(&self) -> bool {
+        !self.joints.is_empty()
+    }
+
+    /// The highest joint index any vertex uses, plus one.
+    pub fn joint_count(&self) -> usize {
+        self.joints
+            .iter()
+            .zip(&self.weights)
+            .flat_map(|(j, w)| {
+                (0..4)
+                    .filter(|&k| w[k] > 0.0)
+                    .map(move |k| j[k] as usize + 1)
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn build(
+        vertices: Vec<Vertex>,
+        indices: Vec<u32>,
+        tangents: Option<Vec<Vec4>>,
+        skin: Option<SkinData>,
+    ) -> Arc<Mesh> {
         let n = vertices.len() as u32;
         let indices: Vec<u32> = indices
             .chunks_exact(3)
@@ -107,12 +156,38 @@ impl Mesh {
             Some(t) if t.len() == vertices.len() => t,
             _ => derived,
         };
+        let (joints, weights) = match skin {
+            Some((mut j, mut w)) => {
+                j.resize(vertices.len(), [0; 4]);
+                w.resize(vertices.len(), [0.0; 4]);
+                for (wv, jv) in w.iter_mut().zip(j.iter_mut()) {
+                    for x in wv.iter_mut() {
+                        if !x.is_finite() || *x < 0.0 {
+                            *x = 0.0;
+                        }
+                    }
+                    let sum: f32 = wv.iter().sum();
+                    if sum > 0.0 {
+                        for x in wv.iter_mut() {
+                            *x /= sum;
+                        }
+                    } else {
+                        *wv = [1.0, 0.0, 0.0, 0.0];
+                        *jv = [0; 4];
+                    }
+                }
+                (j, w)
+            }
+            None => (Vec::new(), Vec::new()),
+        };
         Arc::new(Mesh {
             id: next_id(),
             vertices,
             indices,
             tangents,
             density,
+            joints,
+            weights,
             bounds: (lo, hi),
         })
     }
@@ -214,6 +289,9 @@ pub struct MeshTexture {
     pub rgba: Vec<u8>,
     /// Every level from 0 (full size) down to 1×1: (width, height, RGBA).
     pub mips: Vec<(u32, u32, Vec<u8>)>,
+    /// Some texel's alpha is below 128, so samples can be cut out. Without one, no sample
+    /// can drop below 0.5 (filtering only averages), and renderers may skip the test.
+    pub cutout: bool,
 }
 
 /// The sRGB → linear table for 8-bit values (the decode both renderers use).
@@ -289,6 +367,7 @@ impl MeshTexture {
             }
             mips.push((nw, nh, next));
         }
+        let cutout = rgba.chunks_exact(4).any(|p| p[3] < 128);
         Arc::new(MeshTexture {
             id: next_id(),
             width: w,
@@ -296,6 +375,7 @@ impl MeshTexture {
             space,
             rgba,
             mips,
+            cutout,
         })
     }
 
@@ -450,6 +530,11 @@ impl Default for Material {
 }
 
 impl Material {
+    /// Whether its base texture can cut pixels out.
+    pub fn is_cutout(&self) -> bool {
+        self.texture.as_ref().is_some_and(|t| t.cutout)
+    }
+
     /// A plain colour.
     pub fn color(c: Color) -> Material {
         Material {
@@ -501,6 +586,32 @@ pub struct Instance {
     pub material: Material,
     /// Where (model → world).
     pub transform: Mat4,
+    /// Its pose, for skinned meshes.
+    pub skin: Skinning,
+    /// What it casts into the sun's shadow maps.
+    pub shadow: ShadowCast,
+}
+
+/// What an instance casts into the sun's shadow maps.
+#[derive(Clone, Debug, Default)]
+pub enum ShadowCast {
+    /// Its own mesh.
+    #[default]
+    Mesh,
+    /// A cheaper stand-in (e.g. a coarse LOD), posed like the instance.
+    Proxy(Arc<Mesh>),
+    /// Nothing.
+    Off,
+}
+
+impl PartialEq for ShadowCast {
+    fn eq(&self, o: &ShadowCast) -> bool {
+        match (self, o) {
+            (ShadowCast::Mesh, ShadowCast::Mesh) | (ShadowCast::Off, ShadowCast::Off) => true,
+            (ShadowCast::Proxy(a), ShadowCast::Proxy(b)) => a.id() == b.id(),
+            _ => false,
+        }
+    }
 }
 
 impl PartialEq for Instance {
@@ -508,6 +619,8 @@ impl PartialEq for Instance {
         self.mesh.id() == o.mesh.id()
             && self.material == o.material
             && self.transform == o.transform
+            && self.skin == o.skin
+            && self.shadow == o.shadow
     }
 }
 
@@ -518,8 +631,72 @@ impl Instance {
             mesh,
             material,
             transform,
+            skin: Skinning::None,
+            shadow: ShadowCast::Mesh,
         }
     }
+
+    /// The same, casting `shadow`.
+    pub fn casting(mut self, shadow: ShadowCast) -> Instance {
+        self.shadow = shadow;
+        self
+    }
+
+    /// The mesh drawn into shadow maps, if any.
+    pub fn shadow_mesh(&self) -> Option<&Arc<Mesh>> {
+        match &self.shadow {
+            ShadowCast::Mesh => Some(&self.mesh),
+            ShadowCast::Proxy(m) => Some(m),
+            ShadowCast::Off => None,
+        }
+    }
+
+    /// The skin matrices for drawing `mesh` as this instance (None: `mesh` is rigid or the
+    /// instance isn't posed).
+    pub fn skin_for(&self, mesh: &Mesh) -> Option<&[Mat4]> {
+        if mesh.is_skinned() {
+            self.skin.matrices()
+        } else {
+            None
+        }
+    }
+
+    /// The same, posed.
+    pub fn posed(mut self, skin: Skinning) -> Instance {
+        self.skin = skin;
+        self
+    }
+
+    /// The skin matrices this instance is drawn with (None: rigid).
+    pub fn skin_matrices(&self) -> Option<&[Mat4]> {
+        if self.mesh.is_skinned() {
+            self.skin.matrices()
+        } else {
+            None
+        }
+    }
+}
+
+/// The skin matrix of a vertex: its joints' matrices blended by weight (joints past the end
+/// of `m` count as identity).
+pub fn skin_matrix(m: &[Mat4], joints: [u16; 4], weights: [f32; 4]) -> Mat4 {
+    let mut cols = [Vec4::new(0.0, 0.0, 0.0, 0.0); 4];
+    for k in 0..4 {
+        let w = weights[k];
+        if w == 0.0 {
+            continue;
+        }
+        let j = m.get(joints[k] as usize).copied().unwrap_or(Mat4::IDENTITY);
+        for (c, jc) in cols.iter_mut().zip(j.cols) {
+            *c = Vec4::new(
+                c.x + jc.x * w,
+                c.y + jc.y * w,
+                c.z + jc.z * w,
+                c.w + jc.w * w,
+            );
+        }
+    }
+    Mat4::from_cols(cols[0], cols[1], cols[2], cols[3])
 }
 
 /// The viewer: a position and a direction (yaw about z, pitch up), a vertical field of view
@@ -641,17 +818,38 @@ impl Frustum {
     }
 }
 
-/// An instance's bounding sphere in world space (centre, radius), slightly padded.
-pub fn bounding_sphere(instance: &Instance) -> (Vec3, f32) {
-    let (lo, hi) = instance.mesh.bounds;
-    let c = (lo + hi) * 0.5;
-    let r = (hi - lo).length() * 0.5;
-    let m = &instance.transform;
-    let scale = [m.cols[0], m.cols[1], m.cols[2]]
+/// The largest scale a matrix applies to any axis.
+fn max_scale(m: &Mat4) -> f32 {
+    [m.cols[0], m.cols[1], m.cols[2]]
         .iter()
         .map(|c| c.xyz().length())
-        .fold(0.0f32, f32::max);
-    (m.transform_point(c), r * scale * 1.0001 + 1e-4)
+        .fold(0.0f32, f32::max)
+}
+
+/// An instance's bounding sphere in world space (centre, radius), slightly padded. A posed
+/// skinned mesh's sphere holds the bind-pose sphere moved by every joint (a skinned vertex
+/// is a weighted mix of such moves, so it stays inside).
+pub fn bounding_sphere(instance: &Instance) -> (Vec3, f32) {
+    let (lo, hi) = instance.mesh.bounds;
+    let mut c = (lo + hi) * 0.5;
+    let mut r = (hi - lo).length() * 0.5;
+    if let Some(skin) = instance.skin_matrices().filter(|m| !m.is_empty()) {
+        let mut a = Vec3::splat(f32::INFINITY);
+        let mut b = Vec3::splat(f32::NEG_INFINITY);
+        for m in skin {
+            let p = m.transform_point(c);
+            a = a.min(p);
+            b = b.max(p);
+        }
+        let mid = (a + b) * 0.5;
+        r = skin
+            .iter()
+            .map(|m| (m.transform_point(c) - mid).length() + r * max_scale(m))
+            .fold(0.0f32, f32::max);
+        c = mid;
+    }
+    let m = &instance.transform;
+    (m.transform_point(c), r * max_scale(m) * 1.0001 + 1e-4)
 }
 
 /// A directional light (sun or moon).

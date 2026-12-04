@@ -22,7 +22,8 @@ use bytemuck::{Pod, Zeroable};
 use termarc_core::Vec2;
 use termarc_render::mesh::post::level_sizes;
 use termarc_render::mesh::{
-    ColorSpace, Environment, Frustum, MAX_LIGHTS, Mesh, MeshTexture, Quality, Scene3D, Shading,
+    BakedAnim, ColorSpace, Environment, Frustum, Instance, MAX_LIGHTS, Mat4, Mesh, MeshTexture,
+    Quality, Scene3D, Shading, Skinning,
 };
 
 use crate::device::Gpu;
@@ -78,6 +79,8 @@ struct GVertex {
     uv: [f32; 2],
     tangent: [f32; 4],
     density: f32,
+    joints: [u16; 4],
+    weights: [f32; 4],
 }
 
 #[repr(C)]
@@ -89,6 +92,8 @@ struct GInstance {
     flags: [f32; 4],
     pbr: [f32; 4],
     emissive: [f32; 4],
+    /// First matrix, source (0 rigid, 1 pose, 2 baked), joints.
+    skin: [u32; 4],
 }
 
 #[repr(C)]
@@ -140,6 +145,7 @@ type MatKey = (u64, u64, u64);
 struct Draw {
     mesh: u64,
     mat: MatKey,
+    cutout: bool,
     first: u32,
     count: u32,
 }
@@ -167,8 +173,13 @@ struct Slot {
     instance_cap: usize,
     shadow_instances: wgpu::Buffer,
     shadow_cap: usize,
+    poses: wgpu::Buffer,
+    pose_cap: usize,
+    skin_group: Option<wgpu::BindGroup>,
+    shadow_skin_group: Option<wgpu::BindGroup>,
     draws: Vec<Draw>,
-    shadow_draws: Vec<(u64, u32, u32)>,
+    /// Per cascade: (mesh, first instance, count).
+    shadow_draws: Vec<Vec<(u64, u32, u32)>>,
     cascades: usize,
     bloom_levels: usize,
     env: u64,
@@ -195,6 +206,7 @@ pub struct MeshUploads {
 /// GPU resources of the mesh pass.
 pub struct MeshPass {
     pipeline: wgpu::RenderPipeline,
+    cutout: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     bloom: wgpu::RenderPipeline,
@@ -205,7 +217,12 @@ pub struct MeshPass {
     shadow_layout: wgpu::BindGroupLayout,
     bloom_layout: wgpu::BindGroupLayout,
     comp_layout: wgpu::BindGroupLayout,
+    skin_layout: wgpu::BindGroupLayout,
     meshes: HashMap<u64, GpuMesh>,
+    /// Baked crowd animations, back to back in `baked_buf`: (bake, first matrix, last used).
+    baked: HashMap<u64, (std::sync::Arc<BakedAnim>, u32, u64)>,
+    baked_buf: wgpu::Buffer,
+    baked_dirty: bool,
     /// Id 0: the 1×1 white texture.
     textures: HashMap<u64, GpuTex>,
     materials: HashMap<MatKey, Cached<wgpu::BindGroup>>,
@@ -242,16 +259,6 @@ fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
         },
         count: None,
     }
-}
-
-fn vertex_attrs(base: u32, n: u32, offset: u64) -> Vec<wgpu::VertexAttribute> {
-    (0..n)
-        .map(|i| wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x4,
-            offset: offset + u64::from(i) * 16,
-            shader_location: base + i,
-        })
-        .collect()
 }
 
 fn fullscreen(
@@ -337,8 +344,17 @@ impl MeshPass {
                 source: wgpu::ShaderSource::Wgsl(src.into()),
             })
         };
-        let shader = module("mesh", include_str!("mesh.wgsl"));
-        let shadow_shader = module("mesh shadow", include_str!("mesh_shadow.wgsl"));
+        let shader = module(
+            "mesh",
+            concat!(include_str!("mesh_skin.wgsl"), include_str!("mesh.wgsl")),
+        );
+        let shadow_shader = module(
+            "mesh shadow",
+            concat!(
+                include_str!("mesh_skin.wgsl"),
+                include_str!("mesh_shadow.wgsl")
+            ),
+        );
         let bloom_shader = module("mesh bloom", include_str!("mesh_bloom.wgsl"));
         let comp_shader = module("mesh composite", include_str!("mesh_composite.wgsl"));
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
@@ -389,6 +405,17 @@ impl MeshPass {
             "mesh shadow",
             &[uniform_entry(0, wgpu::ShaderStages::VERTEX)],
         );
+        let storage = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let skin_layout = layout("mesh instances", &[storage(0), storage(1), storage(2)]);
         let bloom_layout = layout("mesh bloom", &[uniform_entry(0, frag), texture_entry(1)]);
         let mut comp_entries = vec![uniform_entry(0, frag), texture_entry(1)];
         comp_entries.extend((0..BLOOM_SLOTS as u32).map(|i| texture_entry(2 + i)));
@@ -402,7 +429,12 @@ impl MeshPass {
         };
         let pl = pipeline_layout(
             "mesh",
-            &[Some(&globals_layout), Some(&tex_layout), Some(&env_layout)],
+            &[
+                Some(&globals_layout),
+                Some(&tex_layout),
+                Some(&env_layout),
+                Some(&skin_layout),
+            ],
         );
         let vattrs = [
             wgpu::VertexAttribute {
@@ -430,63 +462,67 @@ impl MeshPass {
                 offset: 48,
                 shader_location: 4,
             },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Uint16x4,
+                offset: 52,
+                shader_location: 5,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 60,
+                shader_location: 6,
+            },
         ];
-        let mut iattrs = vertex_attrs(5, 4, 0);
-        iattrs.extend(vertex_attrs(9, 3, 64));
-        iattrs.extend(vertex_attrs(12, 4, 112));
-        let shadow_iattrs = vertex_attrs(5, 4, 0);
-        let layouts = |verts, inst| {
-            [
-                Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<GVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: verts,
-                }),
-                Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<GInstance>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: inst,
-                }),
-            ]
+        let shadow_vattrs = [vattrs[0], vattrs[5], vattrs[6]];
+        let layouts = |attributes| {
+            [Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<GVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes,
+            })]
         };
-        let mesh_buffers = layouts(&vattrs[..], &iattrs[..]);
-        let shadow_buffers = layouts(&vattrs[..1], &shadow_iattrs[..]);
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mesh"),
-            layout: Some(&pl),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_mesh"),
-                compilation_options: Default::default(),
-                buffers: &mesh_buffers,
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_mesh"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: COLOR,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let mesh_buffers = layouts(&vattrs[..]);
+        let shadow_buffers = layouts(&shadow_vattrs[..]);
+        let mesh_pipeline = |fs: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("mesh"),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_mesh"),
+                    compilation_options: Default::default(),
+                    buffers: &mesh_buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: COLOR,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = mesh_pipeline("fs_mesh");
+        let cutout = mesh_pipeline("fs_mesh_cutout");
         let sky = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh sky"),
             layout: Some(&pl),
@@ -518,7 +554,10 @@ impl MeshPass {
             multiview_mask: None,
             cache: None,
         });
-        let spl = pipeline_layout("mesh shadow", &[Some(&shadow_layout)]);
+        let spl = pipeline_layout(
+            "mesh shadow",
+            &[Some(&shadow_layout), None, None, Some(&skin_layout)],
+        );
         let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh shadow"),
             layout: Some(&spl),
@@ -567,6 +606,7 @@ impl MeshPass {
         .create_view(&Default::default());
         let mut pass = MeshPass {
             pipeline,
+            cutout,
             sky,
             shadow,
             bloom,
@@ -577,7 +617,11 @@ impl MeshPass {
             shadow_layout,
             bloom_layout,
             comp_layout,
+            skin_layout,
             meshes: HashMap::new(),
+            baked: HashMap::new(),
+            baked_buf: buffer(device, "mesh baked poses", 256, wgpu::BufferUsages::STORAGE),
+            baked_dirty: false,
             textures: HashMap::new(),
             materials: HashMap::new(),
             envs: HashMap::new(),
@@ -613,6 +657,9 @@ impl MeshPass {
         self.textures.retain(|id, t| *id == 0 || f - t.used < 120);
         self.materials.retain(|_, m| f - m.used < 120);
         self.envs.retain(|id, e| *id == 0 || f - e.used < 120);
+        let before = self.baked.len();
+        self.baked.retain(|_, b| f - b.2 < 120);
+        self.baked_dirty |= self.baked.len() != before;
         for s in &mut self.slots {
             s.live = false;
         }
@@ -639,6 +686,8 @@ impl MeshPass {
                 uv: v.uv,
                 tangent: mesh.tangents[i].to_array(),
                 density: mesh.density[i],
+                joints: mesh.joints.get(i).copied().unwrap_or([0; 4]),
+                weights: mesh.weights.get(i).copied().unwrap_or([0.0; 4]),
             })
             .collect();
         let mk = |label, data: &[u8], usage| {
@@ -828,6 +877,73 @@ impl MeshPass {
         self.envs.insert(e.id(), Cached { value: g, used: f });
         e.id()
     }
+    /// The skin field of an instance (first matrix, source, joints), appending its pose to
+    /// `poses` or registering its bake.
+    fn skin_field(&mut self, _gpu: &Gpu, inst: &Instance, poses: &mut Vec<[f32; 16]>) -> [u32; 4] {
+        let skinned = inst.mesh.is_skinned()
+            || matches!(&inst.shadow, termarc_render::mesh::ShadowCast::Proxy(m) if m.is_skinned());
+        if !skinned {
+            return [0; 4];
+        }
+        match &inst.skin {
+            Skinning::None => [0; 4],
+            Skinning::Pose(m) => {
+                let first = poses.len() as u32;
+                poses.extend(m.iter().map(Mat4::to_cols_array));
+                [first, 1, m.len() as u32, 0]
+            }
+            Skinning::Baked { anim, frame } => {
+                let f = self.frame;
+                let base = match self.baked.get_mut(&anim.id()) {
+                    Some(b) => {
+                        b.2 = f;
+                        b.1
+                    }
+                    None => {
+                        let end = self
+                            .baked
+                            .values()
+                            .map(|b| b.1 + b.0.matrices.len() as u32)
+                            .max()
+                            .unwrap_or(0);
+                        self.baked.insert(anim.id(), (anim.clone(), end, f));
+                        self.baked_dirty = true;
+                        end
+                    }
+                };
+                // the CPU's rule: frames past the end hold the last
+                let fr = (*frame).min(anim.frames().saturating_sub(1));
+                [base + fr * anim.joints as u32, 2, anim.joints as u32, 0]
+            }
+        }
+    }
+    /// Re-upload the baked arena if bakes were added or dropped (dropping compacts it).
+    /// Called before a scene's skin fields are worked out (so compaction never moves a bake
+    /// already referenced) and after (to upload new bakes, which go at the end).
+    fn sync_baked(&mut self, gpu: &Gpu) {
+        if !self.baked_dirty {
+            return;
+        }
+        self.baked_dirty = false;
+        let mut ids: Vec<u64> = self.baked.keys().copied().collect();
+        ids.sort_by_key(|id| self.baked[id].1);
+        let mut data: Vec<[f32; 16]> = Vec::new();
+        for id in ids {
+            let b = self.baked.get_mut(&id).expect("bake");
+            b.1 = data.len() as u32;
+            data.extend(b.0.matrices.iter().map(Mat4::to_cols_array));
+        }
+        self.baked_buf = buffer(
+            &gpu.device,
+            "mesh baked poses",
+            ((data.len() * 64) as u64).max(256),
+            wgpu::BufferUsages::STORAGE,
+        );
+        if !data.is_empty() {
+            gpu.queue
+                .write_buffer(&self.baked_buf, 0, bytemuck::cast_slice(&data));
+        }
+    }
 
     fn make_slot(&self, gpu: &Gpu, size: (u32, u32), shadow_res: u32) -> Slot {
         let device = &gpu.device;
@@ -977,16 +1093,20 @@ impl MeshPass {
                 device,
                 "mesh instances",
                 inst_bytes,
-                wgpu::BufferUsages::VERTEX,
+                wgpu::BufferUsages::STORAGE,
             ),
             instance_cap: cap,
             shadow_instances: buffer(
                 device,
                 "mesh shadow instances",
                 inst_bytes,
-                wgpu::BufferUsages::VERTEX,
+                wgpu::BufferUsages::STORAGE,
             ),
             shadow_cap: cap,
+            poses: buffer(device, "mesh poses", 64 * 64, wgpu::BufferUsages::STORAGE),
+            pose_cap: 64,
+            skin_group: None,
+            shadow_skin_group: None,
             draws: Vec::new(),
             shadow_draws: Vec::new(),
             cascades: 0,
@@ -1026,6 +1146,7 @@ impl MeshPass {
             self.slots[k] = self.make_slot(gpu, (w, h), shadow_res);
         }
         let env = self.sync_env(gpu, scene.environment.as_ref(), &mut stats.texture_bytes);
+        self.sync_baked(gpu);
         let frustum = Frustum::of(&scene.camera.view_projection(aspect));
         let light_frusta: Vec<Frustum> = sh
             .cascades
@@ -1036,30 +1157,50 @@ impl MeshPass {
         // casters grouped by mesh
         let mut keys: HashMap<(u64, MatKey), usize> = HashMap::new();
         let mut order: Vec<(usize, usize, MatKey)> = Vec::with_capacity(scene.instances.len());
-        let mut shadow_keys: HashMap<u64, usize> = HashMap::new();
-        let mut shadow_order: Vec<(usize, usize)> = Vec::new();
+        // casters per cascade, each culled by that cascade's volume (raster::depth_map
+        // culls the same way)
+        let mut shadow_keys: HashMap<(usize, u64), usize> = HashMap::new();
+        let mut shadow_order: Vec<(usize, usize, usize)> = Vec::new();
         for (i, inst) in scene.instances.iter().enumerate() {
             let visible = frustum.instance_visible(inst);
-            let casts = light_frusta.iter().any(|f| f.instance_visible(inst));
-            if !visible && !casts {
-                continue;
-            }
-            self.sync_mesh(gpu, &inst.mesh, &mut stats.mesh_bytes);
             if visible {
+                self.sync_mesh(gpu, &inst.mesh, &mut stats.mesh_bytes);
                 let mat = self.sync_material(gpu, &inst.material, &mut stats.texture_bytes);
                 let n = keys.len();
                 let g = *keys.entry((inst.mesh.id(), mat)).or_insert(n);
                 order.push((g, i, mat));
             }
-            if casts {
-                let n = shadow_keys.len();
-                let g = *shadow_keys.entry(inst.mesh.id()).or_insert(n);
-                shadow_order.push((g, i));
+            let Some(caster) = inst.shadow_mesh() else {
+                continue;
+            };
+            for (c, f) in light_frusta.iter().enumerate() {
+                if f.instance_visible(inst) {
+                    self.sync_mesh(gpu, caster, &mut stats.mesh_bytes);
+                    let n = shadow_keys.len();
+                    let g = *shadow_keys.entry((c, caster.id())).or_insert(n);
+                    shadow_order.push((c, g, i));
+                }
             }
         }
-        order.sort_by_key(|o| (o.0, o.1));
+        // opaque draws first, then cut-out ones (which can't use hidden-surface removal)
+        order.sort_by_key(|o| (scene.instances[o.1].material.is_cutout(), o.0, o.1));
         shadow_order.sort_unstable();
-        let instance = |i: usize| {
+        // skin matrices: poses appended for this frame, bakes kept in the shared arena
+        let mut pose_data: Vec<[f32; 16]> = Vec::new();
+        let mut skins: HashMap<usize, [u32; 4]> = HashMap::new();
+        for i in order
+            .iter()
+            .map(|o| o.1)
+            .chain(shadow_order.iter().map(|o| o.2))
+        {
+            if skins.contains_key(&i) {
+                continue;
+            }
+            let field = self.skin_field(gpu, &scene.instances[i], &mut pose_data);
+            skins.insert(i, field);
+        }
+        self.sync_baked(gpu);
+        let instance = |i: usize, mesh: &Mesh| {
             let inst = &scene.instances[i];
             let m = &inst.material;
             let nm = inst.transform.normal_matrix().to_cols_array();
@@ -1085,31 +1226,42 @@ impl MeshPass {
                     e[2] * m.emissive_strength,
                     0.0,
                 ],
+                skin: if mesh.is_skinned() {
+                    skins.get(&i).copied().unwrap_or([0; 4])
+                } else {
+                    [0; 4]
+                },
             }
         };
         let mut data: Vec<GInstance> = Vec::with_capacity(order.len());
         let mut draws: Vec<Draw> = Vec::new();
         for &(_, i, mat) in &order {
-            data.push(instance(i));
+            data.push(instance(i, &scene.instances[i].mesh));
             let mesh = scene.instances[i].mesh.id();
+            let cutout = scene.instances[i].material.is_cutout();
             match draws.last_mut() {
-                Some(d) if d.mesh == mesh && d.mat == mat => d.count += 1,
+                Some(d) if d.mesh == mesh && d.mat == mat && d.cutout == cutout => d.count += 1,
                 _ => draws.push(Draw {
                     mesh,
                     mat,
+                    cutout,
                     first: (data.len() - 1) as u32,
                     count: 1,
                 }),
             }
         }
         let mut shadow_data: Vec<GInstance> = Vec::with_capacity(shadow_order.len());
-        let mut shadow_draws: Vec<(u64, u32, u32)> = Vec::new();
-        for &(_, i) in &shadow_order {
-            shadow_data.push(instance(i));
-            let mesh = scene.instances[i].mesh.id();
-            match shadow_draws.last_mut() {
-                Some(d) if d.0 == mesh => d.2 += 1,
-                _ => shadow_draws.push((mesh, (shadow_data.len() - 1) as u32, 1)),
+        let mut shadow_draws: Vec<Vec<(u64, u32, u32)>> = vec![Vec::new(); light_frusta.len()];
+        for &(c, _, i) in &shadow_order {
+            let Some(caster) = scene.instances[i].shadow_mesh() else {
+                continue;
+            };
+            shadow_data.push(instance(i, caster));
+            let mesh = caster.id();
+            let first = (shadow_data.len() - 1) as u32;
+            match shadow_draws[c].last_mut() {
+                Some(d) if d.0 == mesh && d.1 + d.2 == first => d.2 += 1,
+                _ => shadow_draws[c].push((mesh, first, 1)),
             }
         }
         let slot = &mut self.slots[k];
@@ -1120,7 +1272,7 @@ impl MeshPass {
                     &gpu.device,
                     label,
                     (*cap * std::mem::size_of::<GInstance>()) as u64,
-                    wgpu::BufferUsages::VERTEX,
+                    wgpu::BufferUsages::STORAGE,
                 );
             }
         };
@@ -1136,6 +1288,41 @@ impl MeshPass {
             shadow_data.len(),
             "mesh shadow instances",
         );
+        if pose_data.len() > slot.pose_cap {
+            slot.pose_cap = pose_data.len().next_power_of_two();
+            slot.poses = buffer(
+                &gpu.device,
+                "mesh poses",
+                (slot.pose_cap * 64) as u64,
+                wgpu::BufferUsages::STORAGE,
+            );
+        }
+        if !pose_data.is_empty() {
+            gpu.queue
+                .write_buffer(&slot.poses, 0, bytemuck::cast_slice(&pose_data));
+        }
+        let group = |instances: &wgpu::Buffer| {
+            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mesh instances"),
+                layout: &self.skin_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: instances.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: slot.poses.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.baked_buf.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+        slot.skin_group = Some(group(&slot.instances));
+        slot.shadow_skin_group = Some(group(&slot.shadow_instances));
         if !data.is_empty() {
             gpu.queue
                 .write_buffer(&slot.instances, 0, bytemuck::cast_slice(&data));
@@ -1263,10 +1450,13 @@ impl MeshPass {
                     }),
                     ..Default::default()
                 });
+                let Some(skin) = &slot.shadow_skin_group else {
+                    continue;
+                };
                 pass.set_pipeline(&self.shadow);
                 pass.set_bind_group(0, &slot.shadow_groups[c], &[]);
-                pass.set_vertex_buffer(1, slot.shadow_instances.slice(..));
-                for &(mesh, first, count) in &slot.shadow_draws {
+                pass.set_bind_group(3, skin, &[]);
+                for &(mesh, first, count) in slot.shadow_draws.get(c).into_iter().flatten() {
                     let Some(m) = self.meshes.get(&mesh).filter(|m| m.count > 0) else {
                         continue;
                     };
@@ -1303,7 +1493,9 @@ impl MeshPass {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &slot.globals_group, &[]);
                 pass.set_bind_group(2, &env.value, &[]);
-                pass.set_vertex_buffer(1, slot.instances.slice(..));
+                if let Some(skin) = &slot.skin_group {
+                    pass.set_bind_group(3, skin, &[]);
+                }
                 for d in &slot.draws {
                     let (Some(m), Some(t)) = (self.meshes.get(&d.mesh), self.materials.get(&d.mat))
                     else {
@@ -1312,6 +1504,11 @@ impl MeshPass {
                     if m.count == 0 {
                         continue;
                     }
+                    pass.set_pipeline(if d.cutout {
+                        &self.cutout
+                    } else {
+                        &self.pipeline
+                    });
                     pass.set_bind_group(1, &t.value, &[]);
                     pass.set_vertex_buffer(0, m.vertices.slice(..));
                     pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);

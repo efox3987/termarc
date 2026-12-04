@@ -235,6 +235,64 @@ fn bench_meshes_at_1440p() {
             start.elapsed() / k
         );
     }
+    {
+        use termarc_render::mesh::{BakedAnim, Instance, Skinning, lod, rig};
+        let h = rig::humanoid();
+        let bake = BakedAnim::bake(
+            &h.skeleton,
+            &[
+                (h.clip("walk").unwrap(), 30.0, true),
+                (h.clip("run").unwrap(), 30.0, true),
+            ],
+        );
+        let chain = lod::LodChain::build(&h.mesh, 12.0, &[(0.08, 30.0), (0.15, f32::INFINITY)]);
+        let proxy = lod::simplify(&h.mesh, 0.25);
+        let mut s = atmosphere_scene();
+        for i in 0..5_000usize {
+            let p = Vec3::new(
+                2.0 + (i % 70) as f32 * 0.7,
+                (i / 70) as f32 * 0.7 - 25.0,
+                0.0,
+            );
+            let d = (p - s.camera.pos).length();
+            s.instances.push(
+                Instance::new(
+                    chain.pick(d).clone(),
+                    Material::color(Color::rgb(120, 110, 90)),
+                    Mat4::trs(p, Quat::from_axis_angle(Vec3::Z, i as f32), Vec3::ONE),
+                )
+                .posed(Skinning::Baked {
+                    anim: bake.clone(),
+                    frame: bake.frame(i % 2, i as f32 * 0.071),
+                })
+                // near ones cast through a coarse proxy, far ones not at all
+                .casting(if d < 15.0 {
+                    termarc_render::mesh::ShadowCast::Proxy(proxy.clone())
+                } else {
+                    termarc_render::mesh::ShadowCast::Off
+                }),
+            );
+        }
+        let mut f = Frame::new(Size::new(40, 14));
+        f.layer(0)
+            .scene3d(s, Vec2::new(0.0, 0.0), Vec2::new(40.0, 14.0));
+        let layout = Layout::centred(f.size(), (64, 103), (2560, 1440));
+        let t = Offscreen::new(gpu, 2560, 1440);
+        let stats = r.render_to(gpu, &f, layout, &t.view);
+        let _ = t.read(gpu);
+        let k = 20;
+        let start = std::time::Instant::now();
+        for _ in 0..k {
+            r.render_to(gpu, &f, layout, &t.view);
+        }
+        let _ = t.read(gpu);
+        println!(
+            "5000 baked figures with LOD (shadow proxies within 15 m), lit (shadows, lamps, IBL, fog, bloom): {} visible, {} triangles, {:?} per frame",
+            stats.meshes.instances,
+            stats.meshes.triangles,
+            start.elapsed() / k
+        );
+    }
     for n in [1_000usize, 5_000] {
         let mut s = demo_scene();
         let body = prims::capsule(0.35, 1.8, 16, 6);
@@ -412,4 +470,124 @@ fn shadows_lights_environment_fog_and_bloom_match_the_cpu() {
         &mut r,
         &frame_with(s, Vec2::new(0.0, 1.0), Vec2::new(40.0, 13.0)),
     );
+}
+
+/// Posed figures (their own skin matrices) and a baked crowd, lit and shadowed.
+fn skinned_scene() -> Scene3D {
+    use termarc_render::mesh::{BakedAnim, Shadows, Skinning, rig};
+    let h = rig::humanoid();
+    let mut s = Scene3D::new(Camera3 {
+        pos: Vec3::new(-4.5, -1.2, 1.6),
+        yaw: 0.25,
+        pitch: -0.12,
+        fov_y: 0.9,
+        ..Default::default()
+    });
+    s.sun.dir = Vec3::new(0.3, 0.6, -0.7).normalize();
+    s.shadows = Shadows {
+        enabled: true,
+        cascades: 2,
+        distance: 30.0,
+        resolution: 512,
+    };
+    s.add(
+        &prims::plane(60.0, 8.0),
+        Material::textured(checker()),
+        Mat4::IDENTITY,
+    );
+    let skin = Material::color(Color::rgb(190, 160, 140));
+    for (i, (clip, t)) in [
+        ("walk", 0.3),
+        ("run", 0.1),
+        ("roll", 0.2),
+        ("slide", 0.0),
+        ("attack", 0.22),
+        ("idle", 0.5),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let pose = h.clip(clip).unwrap().sample(&h.skeleton, t);
+        s.instances.push(
+            termarc_render::mesh::Instance::new(
+                h.mesh.clone(),
+                skin.clone(),
+                Mat4::trs(
+                    Vec3::new(i as f32 * 1.2, (i % 2) as f32 * 1.1 - 0.5, 0.0),
+                    Quat::from_axis_angle(Vec3::Z, 0.4 * i as f32 - 1.0),
+                    Vec3::ONE,
+                ),
+            )
+            .posed(Skinning::Pose(pose.skin(&h.skeleton))),
+        );
+    }
+    let walk = h.clip("walk").unwrap();
+    let run = h.clip("run").unwrap();
+    let bake = BakedAnim::bake(&h.skeleton, &[(walk, 30.0, true), (run, 30.0, true)]);
+    // a cut-out fence (drawn by the discard pipeline, after the opaque ones)
+    let fence = MeshTexture::from_fn(4, 4, |x, y| {
+        if (x + y) % 2 == 0 {
+            [90, 70, 50, 255]
+        } else {
+            [0, 0, 0, 0]
+        }
+    });
+    assert!(fence.cutout && !checker().cutout);
+    s.add(
+        &prims::cuboid(Vec3::new(0.05, 2.0, 0.6)),
+        Material::textured(fence),
+        Mat4::translation(Vec3::new(2.5, 1.5, 0.6)),
+    );
+    let crowd = Material::color(Color::rgb(110, 120, 90));
+    let proxy = termarc_render::mesh::lod::simplify(&h.mesh, 0.15);
+    for i in 0..24 {
+        // a third cast their own mesh, a third a coarse proxy, a third nothing
+        let cast = match i % 3 {
+            0 => termarc_render::mesh::ShadowCast::Mesh,
+            1 => termarc_render::mesh::ShadowCast::Proxy(proxy.clone()),
+            _ => termarc_render::mesh::ShadowCast::Off,
+        };
+        let clip = i % 2;
+        let frame = bake.frame(clip, i as f32 * 0.13);
+        s.instances.push(
+            termarc_render::mesh::Instance::new(
+                h.mesh.clone(),
+                crowd.clone(),
+                Mat4::trs(
+                    Vec3::new(6.0 + (i % 6) as f32 * 1.1, (i / 6) as f32 * 1.3 - 2.0, 0.0),
+                    Quat::from_axis_angle(Vec3::Z, std::f32::consts::PI),
+                    Vec3::ONE,
+                ),
+            )
+            .posed(Skinning::Baked {
+                anim: bake.clone(),
+                frame,
+            })
+            .casting(cast),
+        );
+    }
+    s
+}
+
+#[test]
+fn skinned_figures_and_baked_crowds_match_the_cpu() {
+    let Some(gpu) = device::shared() else { return };
+    let mut r = renderer(gpu);
+    let f = frame_with(skinned_scene(), Vec2::new(0.0, 1.0), Vec2::new(40.0, 13.0));
+    let (_, stats) = check(gpu, &mut r, &f);
+    assert_eq!(stats.meshes.instances, 32);
+    if let Some(dir) = std::env::var_os("SCREENSHOT_DIR") {
+        let mut big = Frame::new(Size::new(160, 50));
+        big.layer(0)
+            .scene3d(skinned_scene(), Vec2::new(0.0, 0.0), Vec2::new(160.0, 50.0));
+        let (img, _) = render(gpu, &mut r, &big);
+        let l = layout_for(&big);
+        termarc_gpu::image_io::save_png(
+            std::path::Path::new(&dir).join("mesh_skinned_big.png"),
+            l.target.0,
+            l.target.1,
+            &img,
+        )
+        .unwrap();
+    }
 }

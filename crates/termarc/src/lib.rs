@@ -110,7 +110,8 @@ pub mod prelude {
         PhysicsPlugin, PhysicsSettings, RigidBody, Rubble, Terrain, Tile, blast, inertia,
     };
     pub use termarc_render::mesh::{
-        Camera3, Environment, Material, Mesh, MeshTexture, PointLight, Scene3D,
+        Animator, Camera3, Environment, Material, Mesh, MeshTexture, PointLight, Scene3D,
+        ShadowCast, Skinning, model::Model,
     };
     pub use termarc_render::{
         Backend, BackendRequest, BorderStyle, BrailleCanvas, Camera, Cap, Capabilities, CellBuffer,

@@ -202,18 +202,40 @@ fn setup_range(
         if !frustum.instance_visible(inst) {
             continue;
         }
+        // shadow maps (both faces) draw what the instance casts
+        let mesh = if cull == Cull::None {
+            match inst.shadow_mesh() {
+                Some(m) => m,
+                None => continue,
+            }
+        } else {
+            &inst.mesh
+        };
         let model = inst.transform;
         let nm = model.normal_matrix();
         let mvp = vp * model;
-        let mesh = &inst.mesh;
         verts.clear();
+        let skin = inst.skin_for(mesh);
         verts.extend(mesh.vertices.iter().enumerate().map(|(i, v)| {
             let t = mesh.tangents[i];
+            // skinning first (the blended joint matrix), then the instance's transform
+            let (pos, normal, tan) = match skin {
+                Some(m) => {
+                    let s = crate::skin_matrix(m, mesh.joints[i], mesh.weights[i]);
+                    let p = s * v.pos.extend(1.0);
+                    (
+                        Vec3::new(p.x, p.y, p.z),
+                        s.transform_vector(v.normal),
+                        s.transform_vector(t.xyz()),
+                    )
+                }
+                None => (v.pos, v.normal, t.xyz()),
+            };
             ClipVert {
-                clip: mvp * v.pos.extend(1.0),
-                world: model.transform_point(v.pos),
-                normal: nm.transform_vector(v.normal),
-                tangent: model.transform_vector(t.xyz()).extend(t.w),
+                clip: mvp * pos.extend(1.0),
+                world: model.transform_point(pos),
+                normal: nm.transform_vector(normal),
+                tangent: model.transform_vector(tan).extend(t.w),
                 uv: v.uv,
                 density: mesh.density[i],
             }
