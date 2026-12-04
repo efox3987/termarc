@@ -11,6 +11,7 @@ use crate::mixer::{Bus, Command, Mixer, Params, Tween, VoiceId};
 use crate::output::{AudioOutput, NullOutput, Pump};
 use crate::realtime::{Sender, channel};
 use crate::sound::Sound;
+use crate::stream::Stream;
 
 /// Where the player hears from (for positional sound).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -117,6 +118,39 @@ impl Audio {
             sound: sound.clone(),
             params,
         });
+    }
+
+    /// Play a [`Stream`] (music from a file, or a feed). Streams play at their own speed
+    /// (`params.pitch` and `looped` don't apply) and only once.
+    pub fn play_stream(&mut self, stream: &Stream, params: Params) -> VoiceId {
+        let id = self.new_id();
+        self.pending.push(Command::PlayStream {
+            id,
+            stream: stream.clone(),
+            params,
+        });
+        id
+    }
+
+    /// Decode a whole audio file (WAV, FLAC, OGG Vorbis, MP3, AIFF) at the mixer's rate: for
+    /// effects and short clips. Do it at load time; it reads the file and resamples.
+    #[cfg(feature = "decode")]
+    pub fn load(
+        &self,
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<Sound, crate::decode::DecodeError> {
+        crate::decode::load_at(path, self.rate)
+    }
+
+    /// Open a file to stream (decoded about two seconds ahead on a worker thread): for
+    /// music. `loop_from`: seconds to continue from when it ends (`None` = play once).
+    #[cfg(feature = "decode")]
+    pub fn stream_file(
+        &self,
+        path: impl AsRef<std::path::Path>,
+        loop_from: Option<f32>,
+    ) -> Result<Stream, crate::decode::DecodeError> {
+        Stream::file(path, self.rate, loop_from, 2.0)
     }
 
     /// Fade voice `id` out over `fade` seconds.
@@ -231,7 +265,7 @@ impl Audio {
             let cmd = std::mem::replace(&mut self.pending[i], Command::StopAll { fade: 0.0 });
             match sender.send(cmd) {
                 Ok(()) => self.stats.sent += 1,
-                Err(Command::Play { .. }) => self.stats.dropped += 1,
+                Err(Command::Play { .. } | Command::PlayStream { .. }) => self.stats.dropped += 1,
                 Err(other) => {
                     self.pending[kept] = other;
                     kept += 1;

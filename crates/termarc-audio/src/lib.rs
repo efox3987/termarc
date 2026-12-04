@@ -18,21 +18,27 @@
 //! [`Audio`]'s methods from systems.
 
 pub mod analysis;
+#[cfg(feature = "decode")]
+pub mod decode;
 mod mixer;
 mod output;
 mod plugin;
 pub mod realtime;
 mod sfx;
 mod sound;
+mod stream;
 pub mod synth;
 pub mod wav;
 
-pub use mixer::{Bus, Command, Mixer, Params, Target, Tween, VoiceId, at_frame, render_offline};
+pub use mixer::{
+    Bus, Command, Mixer, Params, Retired, Target, Tween, VoiceId, at_frame, render_offline,
+};
 pub use output::{AudioOutput, Capture, Captured, NullOutput, Pump};
 pub use plugin::{Audio, AudioPlugin, AudioStats, Listener};
 pub use realtime::{Logged, Renderer, Sender};
 pub use sfx::{Preset, Sfx, SfxError};
 pub use sound::{LoopRange, Sound};
+pub use stream::{Feeder, Stream};
 
 /// The sample rate used when nothing else decides it (and by tests).
 pub const DEFAULT_RATE: u32 = 48_000;

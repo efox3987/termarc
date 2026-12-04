@@ -4,8 +4,7 @@
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::mixer::{Command, Mixer};
-use crate::sound::Sound;
+use crate::mixer::{Command, Mixer, Retired};
 
 /// What happened on the audio thread, for capture logs and tests.
 #[derive(Clone, Debug, PartialEq)]
@@ -19,7 +18,7 @@ pub struct Logged {
 /// The game thread's end: sends commands, collects finished sounds.
 pub struct Sender {
     commands: Producer<Command>,
-    retired: Consumer<Sound>,
+    retired: Consumer<Retired>,
     rate: u32,
 }
 
@@ -63,7 +62,7 @@ impl Sender {
 pub struct Renderer {
     mixer: Mixer,
     commands: Consumer<Command>,
-    retired: Producer<Sound>,
+    retired: Producer<Retired>,
 }
 
 impl std::fmt::Debug for Renderer {
@@ -121,8 +120,12 @@ impl Renderer {
     /// Throw away waiting commands without playing them (a silent output).
     pub fn discard(&mut self) {
         while let Ok(cmd) = self.commands.pop() {
-            if let Command::Play { sound, .. } = cmd {
-                let _ = self.retired.push(sound);
+            match cmd {
+                Command::Play { sound, .. } => {
+                    let _ = self.retired.push(sound.into());
+                }
+                Command::PlayStream { .. } => {} // the handle's Arc; dropping it frees nothing
+                _ => {}
             }
         }
     }

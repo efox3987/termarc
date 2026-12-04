@@ -1,6 +1,12 @@
 //! The mixer: voices, buses and the master, driven by commands.
 
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use rtrb::Consumer;
+
 use crate::sound::Sound;
+use crate::stream::{Shared, Stream};
 
 /// Names a playing voice. The caller picks it (see `Audio`'s counter), so starting a sound
 /// never waits for the audio thread.
@@ -142,6 +148,16 @@ pub enum Command {
         /// How.
         params: Params,
     },
+    /// Start a [`Stream`] as voice `id` (it must be at the mixer's rate; pitch and looping
+    /// don't apply: the stream decides).
+    PlayStream {
+        /// Its name.
+        id: VoiceId,
+        /// What to play.
+        stream: Stream,
+        /// How (bus, volume, pan, priority, delay).
+        params: Params,
+    },
     /// Fade voice `id` out over `fade` seconds (at least a few ms, so it never clicks) and
     /// free it.
     Stop {
@@ -230,10 +246,54 @@ const MIN_FADE_SECONDS: f32 = 0.005;
 /// Frames rendered at a time (scratch buffers are this big).
 const BLOCK: usize = 256;
 
-#[derive(Clone, Debug)]
+/// What a voice plays.
+enum Source {
+    /// Samples in memory.
+    Buffer(Sound),
+    /// Frames arriving through a ring (stereo, at the mixer's rate).
+    Stream {
+        reader: Consumer<f32>,
+        shared: Arc<Shared>,
+    },
+}
+
+/// Something the audio thread is done with, handed back to be dropped elsewhere (so the
+/// audio thread never frees memory).
+pub struct Retired(RetiredKind);
+
+#[allow(dead_code)] // held only to be dropped on the game thread
+enum RetiredKind {
+    Sound(Sound),
+    Stream(Consumer<f32>, Arc<Shared>),
+}
+
+impl std::fmt::Debug for Retired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self.0 {
+            RetiredKind::Sound(_) => "Retired(sound)",
+            RetiredKind::Stream(..) => "Retired(stream)",
+        })
+    }
+}
+
+impl From<Source> for Retired {
+    fn from(s: Source) -> Retired {
+        Retired(match s {
+            Source::Buffer(sound) => RetiredKind::Sound(sound),
+            Source::Stream { reader, shared } => RetiredKind::Stream(reader, shared),
+        })
+    }
+}
+
+impl From<Sound> for Retired {
+    fn from(s: Sound) -> Retired {
+        Retired(RetiredKind::Sound(s))
+    }
+}
+
 struct Voice {
     id: VoiceId,
-    sound: Sound,
+    source: Source,
     bus: Bus,
     /// Read position, in source frames.
     pos: f64,
@@ -251,6 +311,21 @@ struct Voice {
     delay: u64,
 }
 
+/// Channel gains for `pan`: equal power with unity at the centre for mono sources, a balance
+/// control (turn down the far side) for stereo ones.
+#[inline]
+fn pan_gains(mono: bool, pan: f32) -> (f32, f32) {
+    if mono {
+        let th = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+        (
+            th.cos() * std::f32::consts::SQRT_2,
+            th.sin() * std::f32::consts::SQRT_2,
+        )
+    } else {
+        (1.0 - pan.max(0.0), 1.0 + pan.min(0.0))
+    }
+}
+
 impl Voice {
     fn loudness(&self) -> f32 {
         self.volume.value * self.env.value
@@ -258,57 +333,95 @@ impl Voice {
 
     /// Mix up to `n` frames into `out` (interleaved stereo); false when the voice is done.
     fn mix(&mut self, out: &mut [f32], n: usize) -> bool {
-        let lr = self.sound.loop_range();
-        let frames = self.sound.frames();
-        let mono = self.sound.channels() == 1;
         let mut start = 0;
         if self.delay > 0 {
             let wait = (self.delay as usize).min(n);
             self.delay -= wait as u64;
             start = wait;
         }
-        for f in start..n {
-            let i = self.pos as usize;
-            if i >= frames {
-                return false;
-            }
-            let frac = (self.pos - i as f64) as f32;
-            let next = if self.looped && i + 1 >= lr.end {
-                lr.start
-            } else {
-                i + 1
-            };
-            let (l0, r0) = self.sound.frame(i);
-            let (l1, r1) = self.sound.frame(next);
-            let l = l0 + (l1 - l0) * frac;
-            let r = r0 + (r1 - r0) * frac;
-            let gain = self.volume.next() * self.env.next();
-            let pan = self.pan.next();
-            let (gl, gr) = if mono {
-                // equal power, unity at the centre
-                let th = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
-                (
-                    th.cos() * std::f32::consts::SQRT_2,
-                    th.sin() * std::f32::consts::SQRT_2,
-                )
-            } else {
-                // balance: turn down the far side
-                (1.0 - pan.max(0.0), 1.0 + pan.min(0.0))
-            };
-            out[f * 2] += l * gain * gl;
-            out[f * 2 + 1] += r * gain * gr;
-            self.pos += self.base_rate * f64::from(self.pitch.next());
-            if self.looped && self.pos >= lr.end as f64 {
-                let len = (lr.end - lr.start) as f64;
-                while self.pos >= lr.end as f64 {
-                    self.pos -= len;
+        let Voice {
+            source,
+            pos,
+            base_rate,
+            pitch,
+            volume,
+            pan,
+            env,
+            stopping,
+            looped,
+            ..
+        } = self;
+        match source {
+            Source::Buffer(sound) => {
+                let lr = sound.loop_range();
+                let frames = sound.frames();
+                let mono = sound.channels() == 1;
+                for f in start..n {
+                    let i = *pos as usize;
+                    if i >= frames {
+                        return false;
+                    }
+                    let frac = (*pos - i as f64) as f32;
+                    let next = if *looped && i + 1 >= lr.end {
+                        lr.start
+                    } else {
+                        i + 1
+                    };
+                    let (l0, r0) = sound.frame(i);
+                    let (l1, r1) = sound.frame(next);
+                    let l = l0 + (l1 - l0) * frac;
+                    let r = r0 + (r1 - r0) * frac;
+                    let gain = volume.next() * env.next();
+                    let (gl, gr) = pan_gains(mono, pan.next());
+                    out[f * 2] += l * gain * gl;
+                    out[f * 2 + 1] += r * gain * gr;
+                    *pos += *base_rate * f64::from(pitch.next());
+                    if *looped && *pos >= lr.end as f64 {
+                        let len = (lr.end - lr.start) as f64;
+                        while *pos >= lr.end as f64 {
+                            *pos -= len;
+                        }
+                    }
+                    if *stopping && env.value <= 0.0 && !env.moving() {
+                        return false;
+                    }
                 }
+                true
             }
-            if self.stopping && self.env.value <= 0.0 && !self.env.moving() {
-                return false;
+            Source::Stream { reader, shared } => {
+                // streams play at their own speed: pitch doesn't apply
+                let mut got = 0u64;
+                let mut missing = 0u64;
+                let mut alive = true;
+                for f in start..n {
+                    let (l, r) = if reader.slots() >= 2 {
+                        let l = reader.pop().unwrap_or(0.0);
+                        let r = reader.pop().unwrap_or(0.0);
+                        got += 1;
+                        (l, r)
+                    } else if shared.finished.load(Ordering::Acquire) && reader.slots() < 2 {
+                        alive = false;
+                        break;
+                    } else {
+                        missing += 1;
+                        (0.0, 0.0)
+                    };
+                    let gain = volume.next() * env.next();
+                    let (gl, gr) = pan_gains(false, pan.next());
+                    out[f * 2] += l * gain * gl;
+                    out[f * 2 + 1] += r * gain * gr;
+                    if *stopping && env.value <= 0.0 && !env.moving() {
+                        alive = false;
+                        break;
+                    }
+                }
+                shared.read.fetch_add(got, Ordering::Release);
+                if missing > 0 {
+                    shared.underruns.fetch_add(missing, Ordering::Release);
+                }
+                alive
             }
         }
-        true
     }
 }
 
@@ -325,7 +438,7 @@ pub struct Mixer {
     dropped: u64,
     /// Sounds of finished or replaced voices, handed back by [`Mixer::take_retired`] so the
     /// last reference is never dropped (and freed) on the audio thread.
-    retired: Vec<Sound>,
+    retired: Vec<Retired>,
 }
 
 impl std::fmt::Debug for Mixer {
@@ -344,7 +457,7 @@ impl Mixer {
         assert!(rate > 0 && max_voices > 0);
         Mixer {
             rate,
-            voices: vec![None; max_voices],
+            voices: (0..max_voices).map(|_| None).collect(),
             buses: [Ramp::at(1.0); Bus::COUNT],
             master: Ramp::at(1.0),
             scratch: std::array::from_fn(|_| vec![0.0; BLOCK * 2]),
@@ -392,14 +505,14 @@ impl Mixer {
 
     /// Keep `sound` to hand back later. If the list is full (nobody is collecting), the
     /// sound is dropped here instead: correct, just not allocation-free.
-    fn retire(&mut self, sound: Sound) {
+    fn retire(&mut self, thing: impl Into<Retired>) {
         if self.retired.len() < self.retired.capacity() {
-            self.retired.push(sound);
+            self.retired.push(thing.into());
         }
     }
 
     /// Sounds no longer playing, for the caller to drop (off the audio thread).
-    pub fn take_retired(&mut self) -> impl Iterator<Item = Sound> + '_ {
+    pub fn take_retired(&mut self) -> impl Iterator<Item = Retired> + '_ {
         self.retired.drain(..)
     }
 
@@ -420,6 +533,7 @@ impl Mixer {
     pub fn apply(&mut self, cmd: Command) {
         match cmd {
             Command::Play { id, sound, params } => self.play(id, sound, params),
+            Command::PlayStream { id, stream, params } => self.play_stream(id, stream, params),
             Command::Stop { id, fade } => {
                 let frames = self.frames_for(fade.max(MIN_FADE_SECONDS));
                 if let Some(v) = self.voice_mut(id) {
@@ -474,17 +588,47 @@ impl Mixer {
     }
 
     fn play(&mut self, id: VoiceId, sound: Sound, params: Params) {
-        let p = params.sanitised();
         if sound.frames() == 0 {
             self.retire(sound);
             return;
         }
+        let base_rate = f64::from(sound.rate()) / f64::from(self.rate);
+        self.start(id, Source::Buffer(sound), base_rate, params);
+    }
+
+    fn play_stream(&mut self, id: VoiceId, stream: Stream, params: Params) {
+        // take the reading end (once: a stream plays in one voice); the lock is uncontended
+        let reader = stream
+            .shared
+            .reader
+            .try_lock()
+            .ok()
+            .and_then(|mut r| r.take());
+        match reader {
+            Some(reader) if stream.rate() == self.rate => {
+                let source = Source::Stream {
+                    reader,
+                    shared: stream.shared.clone(),
+                };
+                self.start(id, source, 1.0, params);
+            }
+            Some(reader) => {
+                // wrong rate: refuse rather than play at the wrong speed
+                self.dropped += 1;
+                self.retire(Retired(RetiredKind::Stream(reader, stream.shared.clone())));
+            }
+            None => self.dropped += 1,
+        }
+    }
+
+    fn start(&mut self, id: VoiceId, source: Source, base_rate: f64, params: Params) {
+        let p = params.sanitised();
         let voice = Voice {
             id,
             bus: p.bus,
             pos: 0.0,
-            base_rate: f64::from(sound.rate()) / f64::from(self.rate),
-            sound,
+            base_rate,
+            source,
             pitch: Ramp::at(p.pitch),
             volume: Ramp::at(p.volume),
             pan: Ramp::at(p.pan),
@@ -530,7 +674,7 @@ impl Mixer {
             }
             _ => {
                 self.dropped += 1;
-                self.retire(voice.sound);
+                self.retire(voice.source);
             }
         }
     }
@@ -538,7 +682,7 @@ impl Mixer {
     /// Put `voice` in slot `i`, retiring whatever was there.
     fn put(&mut self, i: usize, voice: Voice) {
         if let Some(old) = self.voices[i].replace(voice) {
-            self.retire(old.sound);
+            self.retire(old.source);
         }
     }
 
@@ -562,7 +706,7 @@ impl Mixer {
             if let Some(v) = &mut self.voices[i] {
                 let alive = v.mix(&mut self.scratch[v.bus.index()], n);
                 if !alive && let Some(old) = self.voices[i].take() {
-                    self.retire(old.sound);
+                    self.retire(old.source);
                 }
             }
         }

@@ -12,6 +12,12 @@ termarc-ecs.workspace = true
 termarc-engine.workspace = true
 rtrb = "0.3"
 log = "0.4"
+symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "adpcm", "flac", "ogg", "vorbis", "mp3", "aiff"], optional = true }
+
+[features]
+default = ["decode"]
+# decode WAV, FLAC, OGG Vorbis, MP3 and AIFF files (symphonia, pure Rust)
+decode = ["dep:symphonia"]
 
 [dev-dependencies]
 proptest.workspace = true
