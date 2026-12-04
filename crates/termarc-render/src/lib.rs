@@ -20,6 +20,7 @@ mod buffer;
 mod camera;
 pub mod canvas;
 mod frame;
+pub mod pixels;
 mod style;
 pub mod svg;
 pub mod ui;
@@ -32,4 +33,8 @@ pub use buffer::{CONTINUATION, CellBuffer};
 pub use camera::Camera;
 pub use canvas::{BrailleCanvas, HalfBlockCanvas};
 pub use frame::{DrawCmd, Frame, Layer, LayerMut};
+pub use pixels::{
+    Cap, Image, ImageChange, ImageData, ImageRect, PixelFallback, PixelSpace, Points, Sampling,
+    Shape,
+};
 pub use style::{BorderStyle, Line, Span, Style};

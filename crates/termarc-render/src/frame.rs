@@ -1,5 +1,6 @@
+use crate::pixels::{Image, ImageRect, PixelSpace, Points, Sampling, Shape};
 use crate::{BorderStyle, Camera, Style};
-use termarc_core::{Color, Glyph, Point, Rect, Size};
+use termarc_core::{Color, Glyph, Point, Rect, Size, Vec2};
 
 /// A single backend-agnostic drawing instruction, in layer-local coordinates.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,6 +50,41 @@ pub enum DrawCmd {
         /// Optional title written into the top edge.
         title: Option<String>,
     },
+    /// A vector shape in the layer's pixel units (see [`PixelSpace`]).
+    Shape {
+        /// The shape.
+        shape: Shape,
+        /// Its colour.
+        color: Color,
+        /// Opacity, 0 (invisible) to 255 (opaque).
+        alpha: u8,
+    },
+    /// A batch of dots (particles) in the layer's pixel units.
+    Points(Points),
+    /// An image drawn into `dest` (layer pixel units).
+    Image {
+        /// The image (shared; backends upload only what changed).
+        image: Image,
+        /// The image's version when this command was recorded, so a frame keeps meaning
+        /// what was drawn even if the shared image is edited afterwards.
+        version: u64,
+        /// Where to draw it: top-left and size, in layer units.
+        dest: (Vec2, Vec2),
+        /// Which part of the image, in its pixels (`None` = all of it).
+        src: Option<ImageRect>,
+        /// Filtering when scaled.
+        sampling: Sampling,
+    },
+}
+
+impl DrawCmd {
+    /// Whether this is a pixel command (shape, points, image) rather than a cell command.
+    pub fn is_pixels(&self) -> bool {
+        matches!(
+            self,
+            DrawCmd::Shape { .. } | DrawCmd::Points(_) | DrawCmd::Image { .. }
+        )
+    }
 }
 
 /// A z-ordered list of commands with an optional clip rect and a translation.
@@ -60,6 +96,8 @@ pub struct Layer {
     pub clip: Option<Rect>,
     /// Added to every command position (layer-local → screen).
     pub offset: Point,
+    /// How pixel commands' units map to cells (after `offset`), and their cell fallback.
+    pub space: PixelSpace,
     /// The commands.
     pub cmds: Vec<DrawCmd>,
 }
@@ -129,7 +167,7 @@ impl Frame {
             z,
             clip: Some(camera.viewport),
             offset: camera.offset(),
-            cmds: Vec::new(),
+            ..Layer::default()
         })
     }
 
@@ -160,6 +198,41 @@ impl LayerMut<'_> {
     /// The layer's clip rect, if any (screen space).
     pub fn clip(&self) -> Option<Rect> {
         self.layer.clip
+    }
+    /// Set how this layer's pixel units map to cells (see [`PixelSpace`]).
+    pub fn pixel_space(&mut self, space: PixelSpace) -> &mut Self {
+        self.layer.space = space;
+        self
+    }
+    /// Draw a shape (opaque).
+    pub fn shape(&mut self, shape: Shape, color: Color) -> &mut Self {
+        self.push(DrawCmd::Shape {
+            shape,
+            color,
+            alpha: 255,
+        })
+    }
+    /// Draw a shape with opacity `alpha` (0–255).
+    pub fn shape_alpha(&mut self, shape: Shape, color: Color, alpha: u8) -> &mut Self {
+        self.push(DrawCmd::Shape {
+            shape,
+            color,
+            alpha,
+        })
+    }
+    /// Draw a batch of dots.
+    pub fn points(&mut self, points: Points) -> &mut Self {
+        self.push(DrawCmd::Points(points))
+    }
+    /// Draw all of `image` with its top-left at `pos` and size `size` (layer units).
+    pub fn image(&mut self, image: &Image, pos: Vec2, size: Vec2) -> &mut Self {
+        self.push(DrawCmd::Image {
+            image: image.clone(),
+            version: image.version(),
+            dest: (pos, size),
+            src: None,
+            sampling: Sampling::Nearest,
+        })
     }
     /// Draw one glyph.
     pub fn glyph(&mut self, pos: Point, glyph: impl Into<Glyph>) -> &mut Self {

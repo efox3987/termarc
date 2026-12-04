@@ -424,6 +424,7 @@ impl RenderBackend for GpuBackend {
             color: ColorDepth::TrueColor,
             mouse: true,
             key_release: true,
+            pixels: true,
             name: "gpu",
         }
     }

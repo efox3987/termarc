@@ -102,6 +102,7 @@ impl RenderBackend for DrivenBackend {
             color: ColorDepth::TrueColor,
             mouse: false,
             key_release: true,
+            pixels: false,
             name: "driven",
         }
     }

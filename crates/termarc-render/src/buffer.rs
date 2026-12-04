@@ -1,6 +1,6 @@
-use crate::{DrawCmd, Frame, Layer};
+use crate::{BrailleCanvas, DrawCmd, Frame, HalfBlockCanvas, Layer, PixelFallback};
 use std::fmt::Write as _;
-use termarc_core::{Glyph, Point, Rect, Size};
+use termarc_core::{Color, Glyph, Point, Rect, Size, Vec2};
 use unicode_width::UnicodeWidthChar;
 
 /// Marker character for the second cell covered by a double-width glyph.
@@ -100,8 +100,19 @@ impl CellBuffer {
             return;
         }
         let off = layer.offset;
-        for cmd in &layer.cmds {
+        // consecutive pixel commands share one sub-cell canvas, flushed before the next cell
+        // command so draw order is kept
+        let mut run_start = None;
+        for (i, cmd) in layer.cmds.iter().enumerate() {
+            if cmd.is_pixels() {
+                run_start.get_or_insert(i);
+                continue;
+            }
+            if let Some(start) = run_start.take() {
+                self.draw_pixels(layer, &layer.cmds[start..i], &clip);
+            }
             match cmd {
+                DrawCmd::Shape { .. } | DrawCmd::Points(_) | DrawCmd::Image { .. } => {}
                 DrawCmd::Glyph { pos, glyph } => {
                     self.put(*pos + off, *glyph, &clip);
                 }
@@ -186,6 +197,7 @@ impl CellBuffer {
                                 z: 0,
                                 clip: Some(clip),
                                 offset: Point::ZERO,
+                                space: layer.space,
                                 cmds: vec![DrawCmd::Text {
                                     pos: Point::new(x0.saturating_add(1), y0),
                                     text: format!(" {t} "),
@@ -196,6 +208,145 @@ impl CellBuffer {
                             self.draw_layer(&sub);
                         }
                     }
+                }
+            }
+        }
+        if let Some(start) = run_start {
+            self.draw_pixels(layer, &layer.cmds[start..], &clip);
+        }
+    }
+
+    /// The cell fallback for pixel commands: rasterise them into Braille dots or half-block
+    /// pixels covering the layer's clip, then draw the non-empty cells.
+    fn draw_pixels(&mut self, layer: &Layer, cmds: &[DrawCmd], clip: &Rect) {
+        let space = layer.space;
+        let (sx, sy) = space.fallback.resolution();
+        let mut canvas = PixelCanvas::new(
+            space.fallback,
+            clip.w.clamp(0, i32::from(u16::MAX)) as u16,
+            clip.h.clamp(0, i32::from(u16::MAX)) as u16,
+        );
+        // sub-cell (px, py) of the canvas, centre → layer units
+        let off = Vec2::new(layer.offset.x as f32, layer.offset.y as f32);
+        let to_units = |px: i32, py: i32| {
+            let cell = Vec2::new(
+                clip.x as f32 + (px as f32 + 0.5) / sx as f32,
+                clip.y as f32 + (py as f32 + 0.5) / sy as f32,
+            );
+            space.to_units(cell - off)
+        };
+        // layer units → sub-cell index range (inclusive), clamped to the canvas
+        let (cw, ch) = (clip.w * sx, clip.h * sy);
+        // one sub-cell pixel's larger side, in layer units
+        let pixel = (space.units_per_cell.x / sx as f32)
+            .abs()
+            .max((space.units_per_cell.y / sy as f32).abs());
+        let to_sub = |u: Vec2| {
+            let c = space.to_cells(u) + off;
+            Vec2::new(
+                (c.x - clip.x as f32) * sx as f32,
+                (c.y - clip.y as f32) * sy as f32,
+            )
+        };
+        let range = |lo: Vec2, hi: Vec2| {
+            let (a, b) = (to_sub(lo), to_sub(hi));
+            let (x0, x1) = (a.x.min(b.x), a.x.max(b.x));
+            let (y0, y1) = (a.y.min(b.y), a.y.max(b.y));
+            if !(x0.is_finite() && x1.is_finite() && y0.is_finite() && y1.is_finite()) {
+                return None;
+            }
+            let x0 = (x0.floor() as i64).clamp(0, i64::from(cw)) as i32;
+            let x1 = (x1.ceil() as i64).clamp(0, i64::from(cw)) as i32;
+            let y0 = (y0.floor() as i64).clamp(0, i64::from(ch)) as i32;
+            let y1 = (y1.ceil() as i64).clamp(0, i64::from(ch)) as i32;
+            (x0 < x1 && y0 < y1).then_some((x0, x1, y0, y1))
+        };
+        for cmd in cmds {
+            match cmd {
+                DrawCmd::Shape {
+                    shape,
+                    color,
+                    alpha,
+                } => {
+                    if *alpha < 128 {
+                        continue;
+                    }
+                    let (lo, hi) = shape.bounds();
+                    // thin strokes widen to one sub-cell pixel; bounds grow to match
+                    let pad = Vec2::new(pixel, pixel);
+                    let Some((x0, x1, y0, y1)) = range(lo - pad, hi + pad) else {
+                        continue;
+                    };
+                    for py in y0..y1 {
+                        for px in x0..x1 {
+                            if shape.covers_pixel(to_units(px, py), pixel) {
+                                canvas.set(px, py, *color);
+                            }
+                        }
+                    }
+                }
+                DrawCmd::Points(points) => {
+                    let r = points.size.max(0.0) / 2.0;
+                    for (i, &p) in points.positions.iter().enumerate() {
+                        let color = points.color(i);
+                        let mut hit = false;
+                        if let Some((x0, x1, y0, y1)) =
+                            range(p - Vec2::new(r, r), p + Vec2::new(r, r))
+                        {
+                            for py in y0..y1 {
+                                for px in x0..x1 {
+                                    if to_units(px, py).distance(p) <= r {
+                                        canvas.set(px, py, color);
+                                        hit = true;
+                                    }
+                                }
+                            }
+                        }
+                        if !hit {
+                            // too small to cover a sub-cell centre: still show it
+                            let s = to_sub(p);
+                            if s.x.is_finite() && s.y.is_finite() {
+                                canvas.set(s.x.floor() as i32, s.y.floor() as i32, color);
+                            }
+                        }
+                    }
+                }
+                DrawCmd::Image {
+                    image,
+                    dest: (pos, size),
+                    src,
+                    ..
+                } => {
+                    let Some((x0, x1, y0, y1)) = range(*pos, *pos + *size) else {
+                        continue;
+                    };
+                    image.read(|d| {
+                        let (srcx, srcy, srcw, srch) = src.unwrap_or((0, 0, d.width(), d.height()));
+                        for py in y0..y1 {
+                            for px in x0..x1 {
+                                let u = to_units(px, py);
+                                let fx = (u.x - pos.x) / size.x;
+                                let fy = (u.y - pos.y) / size.y;
+                                if !(0.0..1.0).contains(&fx) || !(0.0..1.0).contains(&fy) {
+                                    continue;
+                                }
+                                let ix = srcx + (fx * srcw as f32) as u32;
+                                let iy = srcy + (fy * srch as f32) as u32;
+                                let [r, g, b, a] = d.pixel(ix, iy);
+                                if a >= 128 {
+                                    canvas.set(px, py, Color::rgb(r, g, b));
+                                }
+                            }
+                        }
+                    });
+                }
+                _ => {}
+            }
+        }
+        for row in 0..clip.h {
+            for col in 0..clip.w {
+                if let Some(g) = canvas.cell_glyph(col, row) {
+                    self.put(Point::new(clip.x + col, clip.y + row), g, clip);
                 }
             }
         }
@@ -312,6 +463,33 @@ fn style_letter(i: usize) -> char {
 
 fn translate(r: &Rect, by: Point) -> Rect {
     Rect::new(r.x.saturating_add(by.x), r.y.saturating_add(by.y), r.w, r.h)
+}
+
+/// The sub-cell surface pixel commands fall back to.
+enum PixelCanvas {
+    Braille(BrailleCanvas),
+    HalfBlock(HalfBlockCanvas),
+}
+
+impl PixelCanvas {
+    fn new(fallback: PixelFallback, w: u16, h: u16) -> PixelCanvas {
+        match fallback {
+            PixelFallback::Braille => PixelCanvas::Braille(BrailleCanvas::new(w, h)),
+            PixelFallback::HalfBlock => PixelCanvas::HalfBlock(HalfBlockCanvas::new(w, h)),
+        }
+    }
+    fn set(&mut self, x: i32, y: i32, c: Color) {
+        match self {
+            PixelCanvas::Braille(b) => b.set(Point::new(x, y), c),
+            PixelCanvas::HalfBlock(h) => h.set(Point::new(x, y), c),
+        }
+    }
+    fn cell_glyph(&self, col: i32, row: i32) -> Option<Glyph> {
+        match self {
+            PixelCanvas::Braille(b) => b.cell_glyph(col, row),
+            PixelCanvas::HalfBlock(h) => h.cell_glyph(col, row),
+        }
+    }
 }
 
 #[cfg(test)]

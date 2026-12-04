@@ -28,6 +28,10 @@ pub struct Capabilities {
     /// Whether key releases are reported (`InputEvent::KeyUp`). When false, the engine
     /// infers held keys from auto-repeat.
     pub key_release: bool,
+    /// Whether pixel commands (shapes, points, images) are drawn at full resolution. When
+    /// false, the shared rasteriser draws them as Braille or half-block cells, and games with
+    /// a hand-tuned cell look may prefer their own cell path.
+    pub pixels: bool,
     /// Human-readable backend name.
     pub name: &'static str,
 }
@@ -236,6 +240,7 @@ impl RenderBackend for HeadlessBackend {
             color: self.color,
             mouse: true,
             key_release: self.key_release,
+            pixels: false,
             name: "headless",
         }
     }

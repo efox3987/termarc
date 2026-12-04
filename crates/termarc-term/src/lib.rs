@@ -235,6 +235,7 @@ impl<W: Write + 'static> RenderBackend for TerminalBackend<W> {
             color: self.renderer.depth(),
             mouse: self.mouse,
             key_release: self.keyboard,
+            pixels: false,
             name: "terminal",
         }
     }
