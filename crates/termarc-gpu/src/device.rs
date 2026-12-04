@@ -46,7 +46,8 @@ impl Gpu {
         })?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("termarc"),
-            required_features: wgpu::Features::empty(),
+            // pass timings when the adapter has them (the F3 overlay and benchmarks)
+            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
             required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
             ..Default::default()
         }))

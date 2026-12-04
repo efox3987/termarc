@@ -5,6 +5,8 @@
 //! views. Offscreen rendering with [`device::Offscreen`] lets tests read frames back and compare
 //! them with the CPU [`reference`](mod@reference) renderer.
 
+/// The wgpu version this crate is built on.
+pub use wgpu;
 pub mod atlas;
 pub mod cells;
 pub mod device;
@@ -20,6 +22,7 @@ pub mod procedural;
 pub mod reference;
 pub mod renderer;
 pub mod shapes;
+pub mod timer;
 mod window;
 
 pub use device::{Gpu, Offscreen};

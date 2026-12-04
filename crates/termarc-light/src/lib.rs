@@ -38,8 +38,9 @@ pub const DISC: [[f32; 2]; 16] = [
 ];
 
 /// Samples traced before deciding whether a texel is in a penumbra (see [`visibility`]).
-/// `DISC[0..4]` cover the four quadrants of the disc.
-pub const EARLY: usize = 4;
+/// `DISC[0]` and `DISC[1]` lie on opposite sides of the disc. (The GPU shaders `light.wgsl`
+/// and `gridview.wgsl` have the same constant.)
+pub const EARLY: usize = 2;
 
 /// What changed in an occluder grid since a version (see [`Occluders::changes_since`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -539,15 +540,22 @@ pub fn light_map(
         let threads = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .min(16);
-        let rows_per = (height as usize).div_ceil(threads).max(1);
+        // rows are dealt out round-robin: lights cluster, so contiguous bands of rows
+        // would leave most threads idle while one traces the busy band
+        type Row<'a> = (u32, &'a mut [[f32; 3]]);
+        let mut buckets: Vec<Vec<Row<'_>>> = (0..threads).map(|_| Vec::new()).collect();
+        for (y, row) in out.chunks_mut(width as usize).enumerate() {
+            buckets[y % threads].push((y as u32, row));
+        }
         std::thread::scope(|s| {
-            for (chunk, rows) in out.chunks_mut(rows_per * width as usize).enumerate() {
+            for bucket in buckets {
                 let at = &at;
                 s.spawn(move || {
-                    for (i, texel) in rows.iter_mut().enumerate() {
-                        let y = (chunk * rows_per + i / width as usize) as u32;
-                        let x = (i % width as usize) as u32;
-                        *texel = light_at(scene, occ, at(x, y), x, y);
+                    for (y, row) in bucket {
+                        for (x, texel) in row.iter_mut().enumerate() {
+                            let x = x as u32;
+                            *texel = light_at(scene, occ, at(x, y), x, y);
+                        }
                     }
                 });
             }

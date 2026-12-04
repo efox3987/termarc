@@ -13,6 +13,7 @@ use crate::gridview::{GridViewPass, ViewUploads};
 use crate::images::{ImageInst, ImagePass, ImageUploads, image_inst};
 use crate::light::{LightPass, LightUploads};
 use crate::shapes::{Placement, Prim, ShapePass, push_cmd};
+use crate::timer::{GpuTimer, GpuTimes};
 
 /// One step of the draw plan, in order.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +62,7 @@ pub struct FrameRenderer {
     verts: Vec<[f32; 2]>,
     insts: Vec<ImageInst>,
     plan: Vec<Step>,
+    timer: Option<GpuTimer>,
 }
 
 impl FrameRenderer {
@@ -85,6 +87,7 @@ impl FrameRenderer {
             verts: Vec::new(),
             insts: Vec::new(),
             plan: Vec::new(),
+            timer: None,
         }
     }
 
@@ -237,7 +240,22 @@ impl FrameRenderer {
 
     /// Record compute work the planned draws need (light tracing), before the render pass.
     pub fn encode_compute(&self, enc: &mut wgpu::CommandEncoder) {
-        self.lights.encode(enc, self.light_count);
+        let ts = self.timer.as_ref().and_then(GpuTimer::compute_writes);
+        self.lights.encode(enc, self.light_count, ts);
+    }
+
+    /// Measure GPU pass times (if the device supports timestamp queries). Returns whether
+    /// timing is on.
+    pub fn enable_timing(&mut self, gpu: &Gpu) -> bool {
+        if self.timer.is_none() {
+            self.timer = GpuTimer::new(gpu);
+        }
+        self.timer.is_some()
+    }
+
+    /// The latest GPU pass times (a frame or two behind; never blocks).
+    pub fn gpu_times(&mut self, gpu: &Gpu) -> Option<GpuTimes> {
+        self.timer.as_mut().and_then(|t| t.poll(gpu))
     }
 
     /// Prepare and draw `frame` into `target`, cleared to the default background first.
@@ -255,9 +273,13 @@ impl FrameRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame"),
             });
+        if let Some(t) = &mut self.timer {
+            t.begin(self.light_count > 0);
+        }
         self.encode_compute(&mut enc);
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                timestamp_writes: self.timer.as_ref().and_then(GpuTimer::render_writes),
                 label: Some("frame"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target,
@@ -272,7 +294,13 @@ impl FrameRenderer {
             });
             self.draw(&mut pass);
         }
+        if let Some(t) = &self.timer {
+            t.resolve(&mut enc);
+        }
         gpu.queue.submit([enc.finish()]);
+        if let Some(t) = &mut self.timer {
+            t.after_submit();
+        }
         stats
     }
 }

@@ -67,7 +67,7 @@ const DISC = array<vec2<f32>, 16>(
     vec2<f32>(0.1422, -0.4901), vec2<f32>(0.9720, -0.2346), vec2<f32>(0.7394, 0.6643),
     vec2<f32>(-0.6256, -0.0145),
 );
-const EARLY: u32 = 4u;
+const EARLY: u32 = 2u;
 const TAU: f32 = 6.28318530717958647692;
 
 fn texel_rotation(tx: u32, ty: u32) -> f32 {

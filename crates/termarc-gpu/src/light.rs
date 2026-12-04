@@ -501,13 +501,18 @@ impl LightPass {
     }
 
     /// Trace light maps `0..count` (before the render pass that composites them).
-    pub fn encode(&self, enc: &mut wgpu::CommandEncoder, count: usize) {
+    pub fn encode(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        count: usize,
+        timestamps: Option<wgpu::ComputePassTimestampWrites<'_>>,
+    ) {
         if count == 0 {
             return;
         }
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("light trace"),
-            timestamp_writes: None,
+            timestamp_writes: timestamps,
         });
         pass.set_pipeline(&self.trace);
         for slot in &self.slots[..count] {

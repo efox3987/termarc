@@ -25,6 +25,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, NamedKey};
 use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
@@ -80,6 +81,27 @@ struct WinState {
     mods: Modifiers,
     mouse: MouseTracker,
     grabbed: bool,
+    /// The F3 performance overlay.
+    overlay: Overlay,
+}
+
+/// Frame timing shown by the F3 overlay (smoothed).
+#[derive(Default)]
+struct Overlay {
+    on: bool,
+    last_present: Option<Instant>,
+    frame_ms: f32,
+    cpu_ms: f32,
+}
+
+impl Overlay {
+    fn smooth(old: f32, new: f32) -> f32 {
+        if old == 0.0 {
+            new
+        } else {
+            old + (new - old) * 0.1
+        }
+    }
 }
 
 type Shared = Rc<RefCell<WinState>>;
@@ -242,6 +264,13 @@ impl WinState {
             } => {
                 let unmodified = unmodified_key(&event);
                 let pressed = event.state == ElementState::Pressed;
+                // F3 toggles the performance overlay; the app never sees it
+                if event.logical_key == Key::Named(NamedKey::F3) {
+                    if pressed && !event.repeat {
+                        self.overlay.on = !self.overlay.on;
+                    }
+                    return;
+                }
                 if let Some(ev) = translate_key(&event.logical_key, &unmodified, self.mods, pressed)
                 {
                     self.events.push_back(ev);
@@ -385,6 +414,7 @@ impl GpuBackend {
                 mods: Modifiers::NONE,
                 mouse: MouseTracker::default(),
                 grabbed: false,
+                overlay: Overlay::default(),
             })),
             event_loop: None,
         })
@@ -459,9 +489,48 @@ impl RenderBackend for GpuBackend {
             (cw as u32, ch as u32),
             (s.config.width, s.config.height),
         );
-        s.renderer.render_to(&s.gpu, frame, layout, &view);
+        let started = Instant::now();
+        let overlay = state.overlay.on.then(|| {
+            let o = &state.overlay;
+            format!(
+                " frame {:.2} ms ({:.0} fps) · cpu {:.2} ms ",
+                o.frame_ms,
+                1000.0 / o.frame_ms.max(0.001),
+                o.cpu_ms
+            )
+        });
+        let Some(s) = &mut state.surfaced else {
+            return Ok(());
+        };
+        if let Some(mut text) = overlay {
+            s.renderer.enable_timing(&s.gpu);
+            if let Some(g) = s.renderer.gpu_times(&s.gpu) {
+                text.push_str(&format!(
+                    "· gpu {:.2} ms (light {:.2}) ",
+                    g.total_ms(),
+                    g.compute_ms
+                ));
+            }
+            let mut f = frame.clone();
+            f.layer(i16::MAX).text(
+                termarc_core::Point::new(0, 0),
+                text,
+                termarc_render::Style::fg(termarc_core::Color::rgb(180, 255, 180))
+                    .on(termarc_core::Color::rgb(0, 0, 0)),
+            );
+            s.renderer.render_to(&s.gpu, &f, layout, &view);
+        } else {
+            s.renderer.render_to(&s.gpu, frame, layout, &view);
+        }
         s.window.pre_present_notify();
         s.gpu.queue.present(texture);
+        let cpu = started.elapsed().as_secs_f32() * 1000.0;
+        let o = &mut state.overlay;
+        o.cpu_ms = Overlay::smooth(o.cpu_ms, cpu);
+        if let Some(last) = o.last_present {
+            o.frame_ms = Overlay::smooth(o.frame_ms, last.elapsed().as_secs_f32() * 1000.0);
+        }
+        o.last_present = Some(Instant::now());
         Ok(())
     }
 
