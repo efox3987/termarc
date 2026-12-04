@@ -180,6 +180,7 @@ fn fire(w: &mut World, nav: &Nav) {
         return;
     }
     if a.ammo[slot] <= 0 {
+        crate::audio::emit(w, crate::audio::Noise::Empty);
         let next = a.next();
         if next != a.current {
             a.current = next;
@@ -189,6 +190,7 @@ fn fire(w: &mut World, nav: &Nav) {
         return;
     }
     a.ammo[slot] -= 1;
+    crate::audio::emit(w, crate::audio::Noise::Fire(a.current));
     a.cooldown = a.current.interval();
     a.since_shot = 0.0;
     let o = Vec3::at(p.pos, p.eye);
@@ -259,8 +261,10 @@ fn blast(w: &mut World, at: Vec3, nav: &Nav) {
         let deck = w.resource::<Deck>();
         combat::cracked_near(&deck, at.xy(), combat::BLAST_RADIUS)
     };
+    crate::audio::emit(w, crate::audio::Noise::Blast(at.xy()));
     let opened = combat::shatter(&mut w.resource_mut::<Deck>(), &cracked);
     if opened > 0 {
+        crate::audio::emit(w, crate::audio::Noise::Shatter(at.xy()));
         let new = w.resource_mut::<Secrets>().open(&cracked);
         let mut t = w.resource_mut::<Tally>();
         t.breaches += 1;
@@ -287,6 +291,7 @@ fn fly(w: &mut World, dt: f32, nav: &Nav) {
     let deck_world = w.resource::<Deck>().world.clone();
     let mut flying = std::mem::take(&mut w.resource_mut::<Shots>().flying);
     let mut blasts = Vec::new();
+    let mut heard = Vec::new();
     let mut player_hits = 0;
     let player = *w.resource::<Player>();
     deck_world.read(|d| {
@@ -304,8 +309,10 @@ fn fly(w: &mut World, dt: f32, nav: &Nav) {
                 }
                 s.pos = s.pos + s.vel * h;
                 if solid_at(d, s.pos) {
-                    if s.kind == Shot::Charge {
-                        blasts.push(prev);
+                    match s.kind {
+                        Shot::Charge => blasts.push(prev),
+                        Shot::Acid => heard.push(crate::audio::Noise::Splat(prev.xy())),
+                        Shot::Arc => heard.push(crate::audio::Noise::ArcHit(prev.xy())),
                     }
                     return false;
                 }
@@ -314,6 +321,7 @@ fn fly(w: &mut World, dt: f32, nav: &Nav) {
                         match s.kind {
                             Shot::Charge => blasts.push(s.pos),
                             Shot::Arc => {
+                                heard.push(crate::audio::Noise::ArcHit(s.pos.xy()));
                                 let chain = combat::arc_targets(d, &es, i, 3.0, 2);
                                 combat::hurt(&mut es.0[i], s.damage, rng.0.next_f32());
                                 for j in chain {
@@ -342,6 +350,9 @@ fn fly(w: &mut World, dt: f32, nav: &Nav) {
         });
     });
     w.resource_mut::<Shots>().flying = flying;
+    for n in heard {
+        crate::audio::emit(w, n);
+    }
     if player_hits > 0 {
         let d = scaled(w, player_hits);
         w.resource_mut::<Player>().vitals.take(d);
@@ -375,6 +386,7 @@ fn creatures(w: &mut World, dt: f32, nav: &Nav) {
                 w.resource_mut::<Player>().vitals.take(d);
             }
             Deed::Spit { from: at, damage } => {
+                crate::audio::emit(w, crate::audio::Noise::Spit(at.xy()));
                 let target = Vec3::at(player.pos, player.eye - 0.15);
                 let dir = (target - at).normalize();
                 w.resource_mut::<Shots>().flying.push(Projectile {
@@ -390,6 +402,13 @@ fn creatures(w: &mut World, dt: f32, nav: &Nav) {
                 if smash {
                     let opened = combat::shatter(&mut w.resource_mut::<Deck>(), &[cell]);
                     if opened > 0 {
+                        crate::audio::emit(
+                            w,
+                            crate::audio::Noise::Shatter(Vec2::new(
+                                cell.x as f32 + 0.5,
+                                cell.y as f32 + 0.5,
+                            )),
+                        );
                         let new = w.resource_mut::<Secrets>().open(&[cell]);
                         w.resource_mut::<Tally>().found += new;
                         w.resource_mut::<Toast>()
@@ -406,7 +425,10 @@ fn creatures(w: &mut World, dt: f32, nav: &Nav) {
                     d.hold = world::DOOR_HOLD;
                 }
             }
-            Deed::Summon(at) => summon(w, at),
+            Deed::Summon(at) => {
+                crate::audio::emit(w, crate::audio::Noise::Summon(at));
+                summon(w, at);
+            }
         }
     }
 }

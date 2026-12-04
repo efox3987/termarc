@@ -7,6 +7,7 @@
 //! GPU. Gameplay runs at a fixed 60 Hz with seeded randomness, so `--record`/`--replay`
 //! reproduce a run exactly on either renderer.
 
+pub mod audio;
 pub mod combat;
 pub mod enemies;
 pub mod game;
@@ -73,6 +74,8 @@ pub enum Act {
     Weapon(u8),
     /// The next weapon.
     NextWeapon,
+    /// Music on/off.
+    Music,
 }
 
 /// Key bindings. In a window, the mouse also turns and looks, and the left button fires.
@@ -104,6 +107,7 @@ pub fn actions() -> ActionMap<Act> {
         .with('4', Act::Weapon(3))
         .with(KeyCode::Tab, Act::NextWeapon)
         .with('z', Act::NextWeapon)
+        .with('m', Act::Music)
 }
 
 /// What the player asked for this frame (a resource), read by the fixed-step systems.
@@ -271,7 +275,8 @@ pub fn record_run(w: &mut World) {
 }
 
 fn configure_at(app: App, seed: u64, start: GameState) -> App {
-    app.loop_mode(LoopMode::Continuous { fps: 60 })
+    audio::install(app)
+        .loop_mode(LoopMode::Continuous { fps: 60 })
         .checksum(checksum)
         .with_plugin(DefaultPlugins)
         .with_actions(actions())

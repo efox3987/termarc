@@ -1,6 +1,9 @@
 //! Deepcore.
 //! Usage: `deepcore [--gpu] [--deck N | --arena] [--difficulty easy|normal|hard] [--seed N]
-//! [--scores FILE] [--record FILE | --replay FILE [--speed X]]`.
+//! [--scores FILE] [--mute] [--volume 0-100] [--record FILE | --replay FILE [--speed X]]`.
+//!
+//! Sound plays on the default device (silently if there is none, or with `--mute` or
+//! `TERMARC_AUDIO=off`); `m` toggles the music in game.
 //!
 //! Without `--deck` or `--arena` it opens on the title screen. High scores live in
 //! `$XDG_DATA_HOME/deepcore/scores` (or `~/.local/share/...`) unless `--scores` says
@@ -9,7 +12,7 @@
 use deepcore::progress::{Difficulty, HighScores, Session};
 use termarc::prelude::*;
 
-const USAGE: &str = "deepcore [--gpu] [--deck N | --arena] [--difficulty easy|normal|hard] [--seed N] [--scores FILE] [--record FILE | --replay FILE [--speed X]]";
+const USAGE: &str = "deepcore [--gpu] [--deck N | --arena] [--difficulty easy|normal|hard] [--seed N] [--scores FILE] [--mute] [--volume 0-100] [--record FILE | --replay FILE [--speed X]]";
 
 fn difficulty(s: &str) -> termarc::Result<Difficulty> {
     match s {
@@ -33,6 +36,8 @@ fn main() -> termarc::Result<()> {
     let mut arena = false;
     let mut diff = Difficulty::Normal;
     let mut scores = HighScores::default_path();
+    let mut mute = false;
+    let mut volume = 80u64;
     let mut args = std::env::args().skip(1);
     let need = |v: Option<String>, what: &str| {
         v.ok_or_else(|| termarc::Error::config(format!("{what} needs a value")))
@@ -54,6 +59,8 @@ fn main() -> termarc::Result<()> {
             "--arena" => arena = true,
             "--difficulty" => diff = difficulty(&need(args.next(), "--difficulty")?)?,
             "--scores" => scores = Some(need(args.next(), "--scores")?.into()),
+            "--mute" => mute = true,
+            "--volume" => volume = number(need(args.next(), "--volume")?, "--volume")?.min(100),
             "--record" => record = Some(need(args.next(), "--record")?),
             "--replay" => replay = Some(need(args.next(), "--replay")?),
             "--speed" => {
@@ -101,11 +108,17 @@ fn main() -> termarc::Result<()> {
     } else if let Some(path) = &record {
         base = base.record_to(path);
     }
+    let base = base.with_plugin(termarc::audio::plugin(mute));
     let mut app = if deck.is_some() || arena {
         deepcore::configure_playing(base, seed)
     } else {
         deepcore::configure(base, seed)
     };
+    app.world_mut()
+        .insert_resource(deepcore::audio::SoundSettings {
+            volume: volume as f32 / 100.0,
+            music: true,
+        });
     app.add_system(Stage::Startup, move |w: &mut World| {
         if arena {
             deepcore::start_arena(w, diff);

@@ -1,0 +1,30 @@
+# Deepcore: the core (deck 6, the Warden). Fast and relentless.
+tempo 132
+meter 4 4
+
+instrument drone saw attack=0.3 decay=0.4 sustain=0.8 release=0.8 cutoff=450 resonance=1.6 detune=14 volume=0.2
+instrument stab square duty=0.15 attack=0.001 decay=0.08 sustain=0.0 release=0.04 cutoff=2000 env_filter=2 volume=0.14
+instrument bass saw attack=0.002 decay=0.15 sustain=0.6 release=0.05 cutoff=420 env_filter=2.5 resonance=1.3 volume=0.21
+instrument lead square duty=0.4 attack=0.01 decay=0.1 sustain=0.7 release=0.15 cutoff=2400 vibrato=0.25 vibrato_rate=7 volume=0.1
+drum kick wave=sine freq=150 slide=-6 hold=0.012 release=0.16 punch=0.4 volume=0.26
+drum snare wave=noise freq=4000 hold=0.015 release=0.11 punch=0.4 filter=bandpass cutoff=1900 resonance=0.8 volume=0.2
+drum hat wave=noise freq=9500 hold=0.003 release=0.02 filter=highpass cutoff=8000 volume=0.15
+
+track drone drone
+track hat hat layer=1 pan=0.35
+track stab stab layer=1 pan=-0.3
+track bass bass layer=2
+track kick kick layer=2
+track snare snare layer=2 pan=0.1
+track lead lead layer=3
+
+pattern a 32
+  drone: C2 - - - - - - - | - - - - - - - - | Ab1 - - - - - - - | Bb1 - - - - - - -
+  hat:   x x x x x x x x | x x x x x x x x | x x x x x x x x | x x x x x x x x
+  stab:  C4 . . C4 . . Eb4 . | . . G4 . . . . . | Ab3 . . Ab3 . . C4 . | Bb3 . . D4 . . F4 .
+  bass:  C1 . C2 . C1 . C2 . | C1 . C2 . Eb1 . G1 . | Ab0 . Ab1 . Ab0 . Ab1 . | Bb0 . Bb1 . Bb0 . D1 .
+  kick:  x . . . x . . . | x . . . x . . x | x . . . x . . . | x . . . x . x .
+  snare: . . . . x . . . | . . . . x . . . | . . . . x . . . | . . . . x . x x
+  lead:  G4 - - - Eb4 - C4 - | D4 - Eb4 - F4 - G4 - | Ab4 - - - G4 - Eb4 - | F4 - - - D4 - - -
+order a
+loop 0

@@ -1,0 +1,30 @@
+# Deepcore: the depths (decks 4-5). Slower, lower, a minor second leaning on everything.
+tempo 84
+meter 4 4
+
+instrument drone saw attack=1.0 decay=0.5 sustain=0.9 release=1.5 cutoff=300 resonance=1.4 detune=11 volume=0.22
+instrument bell triangle attack=0.002 decay=0.6 sustain=0.0 release=0.6 volume=0.14
+instrument bass square duty=0.35 attack=0.006 decay=0.3 sustain=0.5 release=0.1 cutoff=300 env_filter=1.5 volume=0.26
+instrument lead saw attack=0.05 decay=0.3 sustain=0.6 release=0.4 cutoff=1800 vibrato=0.2 vibrato_rate=4 volume=0.12
+drum kick wave=sine freq=110 slide=-4 hold=0.02 release=0.3 punch=0.4 volume=0.34
+drum hiss wave=pink freq=8000 hold=0.02 release=0.1 filter=highpass cutoff=4000 volume=0.14
+drum knock wave=noise freq=2500 hold=0.01 release=0.09 filter=bandpass cutoff=900 resonance=1.5 volume=0.24
+
+track drone drone
+track bell bell layer=1 pan=0.35
+track hiss hiss layer=1 pan=-0.3
+track bass bass layer=2
+track kick kick layer=2
+track knock knock layer=2 pan=0.15
+track lead lead layer=3 pan=-0.15
+
+pattern a 32
+  drone: D2 - - - - - - - | - - - - - - - - | Eb2 - - - - - - - | D2 - - - - - - -
+  bell:  A4 . . . . . F4 . | . . . . D5 . . . | Bb4 . . . . . G4 . | . . . . A4 . . .
+  hiss:  . . x . . . x . | . . x . . . x . | . . x . . . x . | . . x . x . x .
+  bass:  D1 - - . D1 . . . | F1 - . . D1 . . . | Eb1 - - . Eb1 . . . | D1 - . . A0 . C1 .
+  kick:  x . . . . . . . | . . x . . . . . | x . . . . . . . | . . x . . . x .
+  knock: . . . . x . . . | . . . . x . . x | . . . . x . . . | . . . . x . x x
+  lead:  D4 - - - - - F4 - | E4 - - - - - - - | Eb4 - - - - - G4 - | F#4 - - - - - - -
+order a
+loop 0
