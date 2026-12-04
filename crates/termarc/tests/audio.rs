@@ -102,7 +102,8 @@ fn ids_are_handed_out_without_waiting() {
     assert_ne!(a, b);
     step(&mut app, &clock, 1, 16);
     assert!(app.world().resource::<Audio>().pending().is_empty());
-    assert_eq!(app.world().resource::<Audio>().stats().sent, 2);
+    // the two plays, plus the listener and limiter every fresh mixer is given
+    assert_eq!(app.world().resource::<Audio>().stats().sent, 4);
 }
 
 #[test]
@@ -365,4 +366,78 @@ fn music_plays_through_the_plugin() {
     let l = analysis::channel(&c.samples, 0);
     assert!((analysis::dominant(&l[2_000..20_000], RATE, 300.0, 600.0, 1.0) - 440.0).abs() <= 2.0);
     assert_eq!(app.world().resource::<Audio>().intensity(), 2);
+}
+
+/// A capture that loses its device once, at the 3rd frame.
+struct LosableCapture {
+    inner: Capture,
+    pumps: u32,
+}
+impl AudioOutput for LosableCapture {
+    fn rate(&self) -> u32 {
+        RATE
+    }
+    fn name(&self) -> String {
+        "losable".into()
+    }
+    fn start(&mut self, r: Renderer) -> Result<(), String> {
+        self.inner.start(r)
+    }
+    fn pump(&mut self, dt: Duration) -> Pump {
+        self.pumps += 1;
+        if self.pumps == 3 {
+            Pump::Lost("unplugged".into())
+        } else {
+            self.inner.pump(dt)
+        }
+    }
+}
+
+#[test]
+fn the_limiter_is_on_and_settings_survive_a_restart() {
+    use termarc::audio::{DEFAULT_CEILING, ReverbSettings};
+    let inner = Capture::new(RATE);
+    let heard = inner.handle();
+    let (mut app, clock) = app_with(LosableCapture { inner, pumps: 0 });
+    {
+        let mut a = app.world_mut().resource_mut::<Audio>();
+        a.bus_volume(Bus::Music, 0.5, 0.0);
+        a.bus_filter(Bus::Sfx, 800.0, 0.0);
+        a.set_reverb(ReverbSettings {
+            room: 0.9,
+            ..Default::default()
+        });
+    }
+    step(&mut app, &clock, 25, 100);
+    assert_eq!(app.world().resource::<Audio>().stats().restarts, 1);
+    let c = heard.lock().unwrap();
+    let count = |want: &Command| c.log.iter().filter(|l| &l.command == want).count();
+    assert_eq!(
+        count(&Command::Limiter(Some(DEFAULT_CEILING))),
+        2,
+        "on at start and after the restart"
+    );
+    assert_eq!(
+        count(&Command::BusVolume {
+            bus: Bus::Music,
+            volume: 0.5,
+            seconds: 0.0
+        }),
+        2
+    );
+    assert_eq!(
+        count(&Command::BusFilter {
+            bus: Bus::Sfx,
+            cutoff: 800.0,
+            seconds: 0.0
+        }),
+        2
+    );
+    assert_eq!(
+        count(&Command::Reverb(ReverbSettings {
+            room: 0.9,
+            ..Default::default()
+        })),
+        2
+    );
 }

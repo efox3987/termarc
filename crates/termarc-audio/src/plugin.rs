@@ -7,23 +7,45 @@ use termarc_core::Vec2;
 use termarc_ecs::World;
 use termarc_engine::{App, Plugin, ReplayOptions, ReplayStatus, Stage, Time};
 
+use crate::effects::{DuckSettings, ReverbSettings};
 use crate::mixer::{Bus, Command, Mixer, Params, Tween, VoiceId};
 use crate::output::{AudioOutput, NullOutput, Pump};
 use crate::realtime::{Sender, channel};
 use crate::sequencer::MusicCommand;
 use crate::song::{Song, SongRef};
 use crate::sound::Sound;
+use crate::spatial::{Listener, Spatial};
 use crate::stream::Stream;
 use std::sync::Arc;
 
-/// Where the player hears from (for positional sound).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Listener {
-    /// Position, in the game's world units.
-    pub pos: Vec2,
-    /// Facing, radians (0 = +x, counter-clockwise; the game's own convention for "ahead").
-    pub yaw: f32,
+/// The mix settings, kept so a restarted device gets them back.
+#[derive(Clone, Copy, Debug)]
+struct MixSettings {
+    bus_volume: [f32; Bus::COUNT],
+    bus_filter: [f32; Bus::COUNT],
+    bus_delay: [(f32, f32, f32); Bus::COUNT],
+    bus_reverb: [f32; Bus::COUNT],
+    reverb: ReverbSettings,
+    ducking: DuckSettings,
+    limiter: Option<f32>,
 }
+
+impl Default for MixSettings {
+    fn default() -> MixSettings {
+        MixSettings {
+            bus_volume: [1.0; Bus::COUNT],
+            bus_filter: [crate::effects::FILTER_OPEN; Bus::COUNT],
+            bus_delay: [(0.0, 0.0, 0.0); Bus::COUNT],
+            bus_reverb: [0.0; Bus::COUNT],
+            reverb: ReverbSettings::default(),
+            ducking: DuckSettings::default(),
+            limiter: Some(DEFAULT_CEILING),
+        }
+    }
+}
+
+/// The master limiter's default ceiling (about -0.2 dBFS).
+pub const DEFAULT_CEILING: f32 = 0.98;
 
 /// Counters for tuning and tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,6 +76,7 @@ pub struct Audio {
     stats: AudioStats,
     output: String,
     audible: bool,
+    mix: MixSettings,
     /// The song playing (to resume after a device restart) and the intensity.
     song: Option<Song>,
     intensity: u8,
@@ -86,6 +109,7 @@ impl Audio {
             stats: AudioStats::default(),
             output: String::new(),
             audible: false,
+            mix: MixSettings::default(),
             song: None,
             intensity: 0,
             music_stream: None,
@@ -259,11 +283,87 @@ impl Audio {
 
     /// Set a bus's volume over `seconds`.
     pub fn bus_volume(&mut self, bus: Bus, volume: f32, seconds: f32) {
+        self.mix.bus_volume[bus.index()] = volume;
         self.pending.push(Command::BusVolume {
             bus,
             volume,
             seconds,
         });
+    }
+
+    /// Play `sound` at a place in the world, heard from the [`Listener`]: quieter with
+    /// distance, panned by direction, muffled by `spatial.occlusion`.
+    pub fn play_at(&mut self, sound: &Sound, spatial: Spatial) -> VoiceId {
+        self.play_with(
+            sound,
+            Params {
+                spatial: Some(spatial),
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Move a positional voice (a moving source: a projectile, a creature).
+    pub fn set_position(&mut self, id: VoiceId, pos: Vec2) {
+        self.pending.push(Command::Position { id, pos });
+    }
+
+    /// Change how muffled a positional voice is (0 clear … 1 behind thick walls).
+    pub fn set_occlusion(&mut self, id: VoiceId, amount: f32, seconds: f32) {
+        self.pending.push(Command::Occlusion {
+            id,
+            amount,
+            seconds,
+        });
+    }
+
+    /// Reverb settings (room size, damping, level). Sounds reach it through
+    /// `Params::reverb` or [`Audio::bus_reverb`].
+    pub fn set_reverb(&mut self, settings: ReverbSettings) {
+        self.mix.reverb = settings;
+        self.pending.push(Command::Reverb(settings));
+    }
+
+    /// Send a whole bus to the reverb (0..1).
+    pub fn bus_reverb(&mut self, bus: Bus, send: f32) {
+        self.mix.bus_reverb[bus.index()] = send;
+        self.pending.push(Command::BusReverb { bus, send });
+    }
+
+    /// Low-pass a whole bus (for a pause menu or underwater: 20000 Hz or more opens it),
+    /// gliding over `seconds`.
+    pub fn bus_filter(&mut self, bus: Bus, cutoff: f32, seconds: f32) {
+        self.mix.bus_filter[bus.index()] = cutoff;
+        self.pending.push(Command::BusFilter {
+            bus,
+            cutoff,
+            seconds,
+        });
+    }
+
+    /// Echo on a bus: `time` seconds (up to 1), `feedback` 0..0.95, `mix` the echo level (0
+    /// = off).
+    pub fn bus_delay(&mut self, bus: Bus, time: f32, feedback: f32, mix: f32) {
+        self.mix.bus_delay[bus.index()] = (time, feedback, mix);
+        self.pending.push(Command::BusDelay {
+            bus,
+            time,
+            feedback,
+            mix,
+        });
+    }
+
+    /// Duck the music under loud effects (amount 0 turns it off).
+    pub fn set_ducking(&mut self, settings: DuckSettings) {
+        self.mix.ducking = settings;
+        self.pending.push(Command::Ducking(settings));
+    }
+
+    /// The master limiter's ceiling (`None` turns it off; on by default at
+    /// [`DEFAULT_CEILING`], so loud moments never clip).
+    pub fn set_limiter(&mut self, ceiling: Option<f32>) {
+        self.mix.limiter = ceiling;
+        self.pending.push(Command::Limiter(ceiling));
     }
 
     /// The master volume (0..; 1 = unchanged).
@@ -295,8 +395,11 @@ impl Audio {
         self.listener
     }
 
-    /// Move the listener.
+    /// Move the listener (positional voices follow).
     pub fn set_listener(&mut self, listener: Listener) {
+        if listener != self.listener {
+            self.pending.push(Command::Listener(listener));
+        }
         self.listener = listener;
     }
 
@@ -364,6 +467,52 @@ impl Audio {
         self.pending.truncate(kept);
     }
 
+    /// Give a fresh mixer the mix as it was (only what differs from a new mixer's).
+    fn resend_mix(&mut self) {
+        let m = self.mix;
+        let fresh = MixSettings::default();
+        self.pending.push(Command::Listener(self.listener));
+        self.pending.push(Command::Limiter(m.limiter));
+        if m.reverb != fresh.reverb {
+            self.pending.push(Command::Reverb(m.reverb));
+        }
+        if m.ducking != fresh.ducking {
+            self.pending.push(Command::Ducking(m.ducking));
+        }
+        for bus in Bus::ALL {
+            let b = bus.index();
+            if m.bus_volume[b] != 1.0 {
+                self.pending.push(Command::BusVolume {
+                    bus,
+                    volume: m.bus_volume[b],
+                    seconds: 0.0,
+                });
+            }
+            if m.bus_filter[b] != fresh.bus_filter[b] {
+                self.pending.push(Command::BusFilter {
+                    bus,
+                    cutoff: m.bus_filter[b],
+                    seconds: 0.0,
+                });
+            }
+            if m.bus_reverb[b] != 0.0 {
+                self.pending.push(Command::BusReverb {
+                    bus,
+                    send: m.bus_reverb[b],
+                });
+            }
+            let (time, feedback, mix) = m.bus_delay[b];
+            if mix != 0.0 {
+                self.pending.push(Command::BusDelay {
+                    bus,
+                    time,
+                    feedback,
+                    mix,
+                });
+            }
+        }
+    }
+
     fn connect(&mut self, sender: Sender, output: &dyn AudioOutput) {
         self.rate = sender.rate();
         self.sender = Some(sender);
@@ -373,6 +522,7 @@ impl Audio {
         // output's rate) and the intensity
         self.applied_master = 1.0;
         self.music_stream = None;
+        self.resend_mix();
         if self.intensity != 0 {
             self.pending
                 .push(Command::Music(MusicCommand::Intensity(self.intensity)));

@@ -20,6 +20,7 @@
 pub mod analysis;
 #[cfg(feature = "decode")]
 pub mod decode;
+mod effects;
 mod mixer;
 mod output;
 mod plugin;
@@ -28,15 +29,17 @@ mod sequencer;
 mod sfx;
 mod song;
 mod sound;
+pub mod spatial;
 mod stream;
 pub mod synth;
 pub mod wav;
 
+pub use effects::{DuckSettings, ReverbSettings};
 pub use mixer::{
     Bus, Command, Mixer, Params, Retired, Target, Tween, VoiceId, at_frame, render_offline,
 };
 pub use output::{AudioOutput, Capture, Captured, NullOutput, Pump};
-pub use plugin::{Audio, AudioPlugin, AudioStats, Listener};
+pub use plugin::{Audio, AudioPlugin, AudioStats, DEFAULT_CEILING};
 pub use realtime::{Logged, Renderer, Sender};
 pub use sequencer::{MusicCommand, MusicState};
 pub use sfx::{Preset, Sfx, SfxError};
@@ -44,6 +47,7 @@ pub use song::{
     CompiledSong, Instrument, Note, Patch, Pattern, Song, SongError, SongRef, Track, parse_note,
 };
 pub use sound::{LoopRange, Sound};
+pub use spatial::{Listener, Spatial};
 pub use stream::{Feeder, Stream};
 
 /// The sample rate used when nothing else decides it (and by tests).

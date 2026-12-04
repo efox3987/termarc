@@ -5,10 +5,14 @@ use std::sync::atomic::Ordering;
 
 use rtrb::Consumer;
 
+use crate::effects::{BusFilter, Delay, DuckSettings, Ducker, Limiter, Reverb, ReverbSettings};
 use crate::sequencer::{MusicCommand, MusicState, Sequencer};
 use crate::song::SongRef;
 use crate::sound::Sound;
+use crate::spatial::{Listener, Spatial, gain_and_pan, occlusion_cutoff, occlusion_gain};
 use crate::stream::{Shared, Stream};
+use crate::synth::{FilterKind, Svf};
+use termarc_core::Vec2;
 
 /// Names a playing voice. The caller picks it (see `Audio`'s counter), so starting a sound
 /// never waits for the audio thread.
@@ -59,6 +63,10 @@ pub struct Params {
     pub priority: u8,
     /// Seconds to wait before starting (sample-accurate).
     pub delay: f32,
+    /// How much of it goes to the reverb (0..1).
+    pub reverb: f32,
+    /// Where it is, for positional sound (overrides `pan`; see [`Spatial`]).
+    pub spatial: Option<Spatial>,
 }
 
 impl Default for Params {
@@ -71,6 +79,8 @@ impl Default for Params {
             looped: false,
             priority: 128,
             delay: 0.0,
+            reverb: 0.0,
+            spatial: None,
         }
     }
 }
@@ -82,6 +92,8 @@ impl Params {
         self.pan = fin(self.pan, 0.0).clamp(-1.0, 1.0);
         self.pitch = fin(self.pitch, 1.0).clamp(MIN_PITCH, MAX_PITCH);
         self.delay = fin(self.delay, 0.0).clamp(0.0, 3600.0);
+        self.reverb = fin(self.reverb, 0.0).clamp(0.0, 1.0);
+        self.spatial = self.spatial.map(Spatial::sanitised);
         self
     }
 }
@@ -198,6 +210,57 @@ pub enum Command {
     },
     /// Control the music player.
     Music(MusicCommand),
+    /// Move the listener (positional voices follow over the next block).
+    Listener(Listener),
+    /// Move a positional voice.
+    Position {
+        /// Which.
+        id: VoiceId,
+        /// Where to.
+        pos: Vec2,
+    },
+    /// Change a positional voice's occlusion over `seconds`.
+    Occlusion {
+        /// Which.
+        id: VoiceId,
+        /// 0..1.
+        amount: f32,
+        /// Seconds.
+        seconds: f32,
+    },
+    /// Reverb settings.
+    Reverb(ReverbSettings),
+    /// Low-pass a whole bus (20000 Hz or more = open), gliding over `seconds`.
+    BusFilter {
+        /// Which bus.
+        bus: Bus,
+        /// Cutoff, Hz.
+        cutoff: f32,
+        /// Seconds.
+        seconds: f32,
+    },
+    /// Echo on a bus (`mix` 0 = off).
+    BusDelay {
+        /// Which bus.
+        bus: Bus,
+        /// Echo time, seconds (up to 1).
+        time: f32,
+        /// How much each echo feeds the next (0..0.95).
+        feedback: f32,
+        /// Echo level.
+        mix: f32,
+    },
+    /// How much of a whole bus goes to the reverb (0..1), on top of per-voice sends.
+    BusReverb {
+        /// Which bus.
+        bus: Bus,
+        /// Send level.
+        send: f32,
+    },
+    /// Duck the music bus under the effects bus.
+    Ducking(DuckSettings),
+    /// The master limiter's ceiling (`None` = off). Adds about 1.5 ms of delay when on.
+    Limiter(Option<f32>),
 }
 
 /// A value moving linearly to a target, one step per frame.
@@ -317,6 +380,14 @@ struct Voice {
     priority: u8,
     /// Frames still to wait before starting.
     delay: u64,
+    /// Reverb send.
+    send: f32,
+    /// Positional voices: where, and their distance gain (1 otherwise).
+    spatial: Option<Spatial>,
+    sgain: Ramp,
+    /// Occlusion amount and its low-pass.
+    occl: Ramp,
+    ofilter: [Svf; 2],
 }
 
 /// Channel gains for `pan`: equal power with unity at the centre for mono sources, a balance
@@ -339,8 +410,9 @@ impl Voice {
         self.volume.value * self.env.value
     }
 
-    /// Mix up to `n` frames into `out` (interleaved stereo); false when the voice is done.
-    fn mix(&mut self, out: &mut [f32], n: usize) -> bool {
+    /// Mix up to `n` frames into `out` (interleaved stereo), and its reverb send into `rev`;
+    /// false when the voice is done.
+    fn mix(&mut self, out: &mut [f32], rev: &mut [f32], n: usize) -> bool {
         let mut start = 0;
         if self.delay > 0 {
             let wait = (self.delay as usize).min(n);
@@ -357,8 +429,13 @@ impl Voice {
             env,
             stopping,
             looped,
+            send,
+            sgain,
+            occl,
+            ofilter,
             ..
         } = self;
+        let send = *send;
         match source {
             Source::Buffer(sound) => {
                 let lr = sound.loop_range();
@@ -377,12 +454,23 @@ impl Voice {
                     };
                     let (l0, r0) = sound.frame(i);
                     let (l1, r1) = sound.frame(next);
-                    let l = l0 + (l1 - l0) * frac;
-                    let r = r0 + (r1 - r0) * frac;
-                    let gain = volume.next() * env.next();
+                    let mut l = l0 + (l1 - l0) * frac;
+                    let mut r = r0 + (r1 - r0) * frac;
+                    let o = occl.next();
+                    if o > 0.0 {
+                        let cut = occlusion_cutoff(o);
+                        l = ofilter[0].next(l, cut, 0.707);
+                        r = ofilter[1].next(r, cut, 0.707);
+                    }
+                    let gain = volume.next() * env.next() * sgain.next() * occlusion_gain(o);
                     let (gl, gr) = pan_gains(mono, pan.next());
-                    out[f * 2] += l * gain * gl;
-                    out[f * 2 + 1] += r * gain * gr;
+                    let (ol, or) = (l * gain * gl, r * gain * gr);
+                    out[f * 2] += ol;
+                    out[f * 2 + 1] += or;
+                    if send > 0.0 {
+                        rev[f * 2] += ol * send;
+                        rev[f * 2 + 1] += or * send;
+                    }
                     *pos += *base_rate * f64::from(pitch.next());
                     if *looped && *pos >= lr.end as f64 {
                         let len = (lr.end - lr.start) as f64;
@@ -414,10 +502,16 @@ impl Voice {
                         missing += 1;
                         (0.0, 0.0)
                     };
-                    let gain = volume.next() * env.next();
+                    let o = occl.next();
+                    let gain = volume.next() * env.next() * sgain.next() * occlusion_gain(o);
                     let (gl, gr) = pan_gains(false, pan.next());
-                    out[f * 2] += l * gain * gl;
-                    out[f * 2 + 1] += r * gain * gr;
+                    let (ol, or) = (l * gain * gl, r * gain * gr);
+                    out[f * 2] += ol;
+                    out[f * 2 + 1] += or;
+                    if send > 0.0 {
+                        rev[f * 2] += ol * send;
+                        rev[f * 2 + 1] += or * send;
+                    }
                     if *stopping && env.value <= 0.0 && !env.moving() {
                         alive = false;
                         break;
@@ -448,6 +542,21 @@ pub struct Mixer {
     /// last reference is never dropped (and freed) on the audio thread.
     retired: Vec<Retired>,
     music: Sequencer,
+    listener: Listener,
+    rev_in: Vec<f32>,
+    reverb: Reverb,
+    /// The reverb has had input (once it has, it keeps running for its tail).
+    reverb_live: bool,
+    bus_fx: [BusFx; Bus::COUNT],
+    ducker: Ducker,
+    limiter: Option<Limiter>,
+}
+
+/// One bus's effects.
+struct BusFx {
+    filter: BusFilter,
+    delay: Delay,
+    send: f32,
 }
 
 impl std::fmt::Debug for Mixer {
@@ -475,6 +584,17 @@ impl Mixer {
             dropped: 0,
             retired: Vec::with_capacity(max_voices * 2 + 16),
             music: Sequencer::new(rate, MUSIC_VOICES),
+            listener: Listener::default(),
+            rev_in: vec![0.0; BLOCK * 2],
+            reverb: Reverb::new(rate),
+            reverb_live: false,
+            bus_fx: std::array::from_fn(|_| BusFx {
+                filter: BusFilter::new(rate),
+                delay: Delay::new(rate),
+                send: 0.0,
+            }),
+            ducker: Ducker::new(rate),
+            limiter: None,
         }
     }
 
@@ -511,6 +631,16 @@ impl Mixer {
     /// Songs refused (wrong sample rate) or replaced before they started.
     pub fn music_refused(&self) -> u64 {
         self.music.refused
+    }
+
+    /// The listener.
+    pub fn listener(&self) -> Listener {
+        self.listener
+    }
+
+    /// The limiter's delay in frames (0 when off).
+    pub fn latency(&self) -> usize {
+        self.limiter.as_ref().map_or(0, Limiter::latency)
     }
 
     /// Voices replaced by higher-priority sounds so far.
@@ -598,6 +728,71 @@ impl Mixer {
                 }
             }
             Command::Music(m) => self.music.apply(m),
+            Command::Listener(l) => {
+                if l.pos.is_finite() && l.forward.is_finite() && l.right.is_finite() {
+                    self.listener = l;
+                }
+            }
+            Command::Position { id, pos } => {
+                if pos.is_finite()
+                    && let Some(v) = self.voice_mut(id)
+                    && let Some(sp) = &mut v.spatial
+                {
+                    sp.pos = pos;
+                }
+            }
+            Command::Occlusion {
+                id,
+                amount,
+                seconds,
+            } => {
+                let frames = self.frames_for(seconds);
+                if amount.is_finite()
+                    && let Some(v) = self.voice_mut(id)
+                {
+                    let a = amount.clamp(0.0, 1.0);
+                    v.occl.to(a, frames);
+                    if let Some(sp) = &mut v.spatial {
+                        sp.occlusion = a;
+                    }
+                }
+            }
+            Command::Reverb(settings) => self.reverb.settings = settings,
+            Command::BusFilter {
+                bus,
+                cutoff,
+                seconds,
+            } => {
+                let frames = self.frames_for(seconds);
+                if cutoff.is_finite() {
+                    self.bus_fx[bus.index()].filter.to(cutoff, frames);
+                }
+            }
+            Command::BusDelay {
+                bus,
+                time,
+                feedback,
+                mix,
+            } => {
+                let frames = self.frames_for(time.clamp(0.0, 0.99)) as usize;
+                let d = &mut self.bus_fx[bus.index()].delay;
+                d.time = frames;
+                d.feedback = if feedback.is_finite() { feedback } else { 0.0 };
+                d.mix = if mix.is_finite() { mix.max(0.0) } else { 0.0 };
+            }
+            Command::BusReverb { bus, send } => {
+                self.bus_fx[bus.index()].send = if send.is_finite() {
+                    send.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+            }
+            Command::Ducking(d) => self.ducker.settings = d,
+            Command::Limiter(c) => {
+                self.limiter = c
+                    .filter(|c| c.is_finite() && *c > 0.0)
+                    .map(|c| Limiter::new(self.rate, c));
+            }
             Command::StopAll { fade } => {
                 let frames = self.frames_for(fade.max(MIN_FADE_SECONDS));
                 for v in self.voices.iter_mut().flatten() {
@@ -662,7 +857,21 @@ impl Mixer {
             looped: p.looped,
             priority: p.priority,
             delay: u64::from(self.frames_for(p.delay)),
+            send: p.reverb,
+            spatial: p.spatial,
+            sgain: Ramp::at(1.0),
+            occl: Ramp::at(p.spatial.map_or(0.0, |s| s.occlusion)),
+            ofilter: [
+                Svf::new(FilterKind::LowPass, self.rate),
+                Svf::new(FilterKind::LowPass, self.rate),
+            ],
         };
+        let mut voice = voice;
+        if let Some(sp) = &voice.spatial {
+            let (g, pan) = gain_and_pan(&self.listener, sp);
+            voice.sgain = Ramp::at(g);
+            voice.pan = Ramp::at(pan);
+        }
         // the same id again replaces the old voice
         if let Some(i) = self
             .voices
@@ -723,9 +932,21 @@ impl Mixer {
         for s in &mut self.scratch {
             s[..n * 2].fill(0.0);
         }
+        self.rev_in[..n * 2].fill(0.0);
+        // positional voices glide to where they now are over this block
+        for v in self.voices.iter_mut().flatten() {
+            if let Some(sp) = &v.spatial {
+                let (g, pan) = gain_and_pan(&self.listener, sp);
+                v.sgain.to(g, n as u32);
+                v.pan.to(pan, n as u32);
+            }
+        }
         for i in 0..self.voices.len() {
             if let Some(v) = &mut self.voices[i] {
-                let alive = v.mix(&mut self.scratch[v.bus.index()], n);
+                if v.send > 0.0 {
+                    self.reverb_live = true;
+                }
+                let alive = v.mix(&mut self.scratch[v.bus.index()], &mut self.rev_in, n);
                 if !alive && let Some(old) = self.voices[i].take() {
                     self.retire(old.source);
                 }
@@ -738,17 +959,51 @@ impl Mixer {
                 retired.push(Retired(RetiredKind::Song(song)));
             }
         }
+        if self.bus_fx.iter().any(|fx| fx.send > 0.0) {
+            self.reverb_live = true;
+        }
+        let sfx = Bus::Sfx.index();
+        let music = Bus::Music.index();
         for f in 0..n {
             let m = self.master.next();
+            // the music ducks under the effects bus
+            let level = self.scratch[sfx][f * 2]
+                .abs()
+                .max(self.scratch[sfx][f * 2 + 1].abs());
+            let duck = self.ducker.gain(level);
             let mut l = 0.0;
             let mut r = 0.0;
+            let mut rl = self.rev_in[f * 2];
+            let mut rr = self.rev_in[f * 2 + 1];
             for (b, bus) in self.buses.iter_mut().enumerate() {
-                let g = bus.next();
-                l += self.scratch[b][f * 2] * g;
-                r += self.scratch[b][f * 2 + 1] * g;
+                let mut g = bus.next();
+                if b == music {
+                    g *= duck;
+                }
+                let fx = &mut self.bus_fx[b];
+                let (x, y) = fx
+                    .filter
+                    .process(self.scratch[b][f * 2] * g, self.scratch[b][f * 2 + 1] * g);
+                let (x, y) = fx.delay.process(x, y);
+                if fx.send > 0.0 {
+                    rl += x * fx.send;
+                    rr += y * fx.send;
+                }
+                l += x;
+                r += y;
             }
-            out[f * 2] = l * m;
-            out[f * 2 + 1] = r * m;
+            if self.reverb_live {
+                let (wl, wr) = self.reverb.process(rl, rr);
+                l += wl;
+                r += wr;
+            }
+            let (l, r) = (l * m, r * m);
+            let (l, r) = match &mut self.limiter {
+                Some(lim) => lim.process(l, r),
+                None => (l, r),
+            };
+            out[f * 2] = l;
+            out[f * 2 + 1] = r;
         }
         self.frame += n as u64;
     }

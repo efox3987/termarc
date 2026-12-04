@@ -596,7 +596,7 @@ proptest! {
                 Op::Play(id, volume, pan, pitch, looped, priority, delay) => m.apply(play(
                     u64::from(id),
                     sounds[usize::from(id) % 3].clone(),
-                    Params { bus: Bus::ALL[usize::from(id) % 4], volume: volume.min(2.0), pan, pitch, looped, priority, delay: delay.min(0.05) },
+                    Params { bus: Bus::ALL[usize::from(id) % 4], volume: volume.min(2.0), pan, pitch, looped, priority, delay: delay.min(0.05), ..Default::default() },
                 )),
                 Op::Stop(id, fade) => m.apply(Command::Stop { id: VoiceId(u64::from(id)), fade: fade.min(0.05) }),
                 Op::Set(id, t, v, s) => {
