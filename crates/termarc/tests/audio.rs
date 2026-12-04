@@ -1,0 +1,334 @@
+//! Sound in an app: the plugin, outputs, muting, fast replays, full rings, lost devices.
+#![allow(missing_docs)]
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use termarc::audio::{
+    AudioOutput, AudioPlugin, Bus, Capture, Captured, Command, Params, Pump, Renderer, Sound,
+    VoiceId, analysis, render_offline,
+};
+use termarc::prelude::*;
+
+const RATE: u32 = 48_000;
+
+fn tone(freq: f32, seconds: f32) -> Sound {
+    Sound::from_fn(RATE, seconds, |t| {
+        0.4 * (2.0 * std::f32::consts::PI * freq * t).sin()
+    })
+    .named("tone")
+}
+
+/// Play the captured log offline: the device-side result must be exactly what the pure
+/// mixer gives for the same commands at the same frames.
+fn offline(c: &Captured) -> Vec<f32> {
+    let cmds: Vec<(u64, Command)> = c.log.iter().map(|l| (l.frame, l.command.clone())).collect();
+    render_offline(RATE, 64, &cmds, c.frames())
+}
+
+fn app_with(output: impl AudioOutput) -> (App, ManualClock) {
+    let clock = ManualClock::new();
+    let app = App::headless(20, 5)
+        .clock(clock.clone())
+        .with_plugin(AudioPlugin::new(output));
+    (app, clock)
+}
+
+fn step(app: &mut App, clock: &ManualClock, n: usize, ms: u64) {
+    for _ in 0..n {
+        clock.advance(Duration::from_millis(ms));
+        app.step().unwrap();
+    }
+}
+
+#[test]
+fn a_game_plays_through_the_plugin_exactly_as_offline() {
+    let cap = Capture::new(RATE);
+    let heard = cap.handle();
+    let (mut app, clock) = app_with(cap);
+    let s = tone(440.0, 0.2);
+    app.add_system(Stage::Update, move |w: &mut World| {
+        let frame = w.resource::<Time>().frame;
+        let mut a = w.resource_mut::<Audio>();
+        if frame % 7 == 1 {
+            a.play_with(
+                &s,
+                Params {
+                    pan: (frame as f32 * 0.37).sin(),
+                    ..Default::default()
+                },
+            );
+        }
+        if frame == 30 {
+            a.bus_volume(Bus::Sfx, 0.5, 0.1);
+        }
+    });
+    // uneven frame times: the capture carries rounding over, so no sample is lost
+    for ms in [16, 17, 9, 33, 16, 5, 21].iter().cycle().take(60) {
+        clock.advance(Duration::from_millis(*ms));
+        app.step().unwrap();
+    }
+    let c = heard.lock().unwrap();
+    // the first frame starts the clock (its delta is 0), so the first 16 ms aren't owed
+    let total_ms: u64 = [16u64, 17, 9, 33, 16, 5, 21]
+        .iter()
+        .cycle()
+        .take(60)
+        .sum::<u64>()
+        - 16;
+    assert!(
+        (c.frames() as i64 - (total_ms * 48) as i64).abs() <= 1,
+        "every millisecond rendered: {} vs {}",
+        c.frames(),
+        total_ms * 48
+    );
+    assert!(c.played().len() >= 8 && c.played().iter().all(|n| *n == "tone"));
+    assert!(analysis::rms(&c.samples) > 0.05, "something was heard");
+    assert_eq!(c.samples, offline(&c), "bit-identical to the offline mixer");
+}
+
+#[test]
+fn ids_are_handed_out_without_waiting() {
+    let (mut app, clock) = app_with(Capture::new(RATE));
+    let a = app
+        .world_mut()
+        .resource_mut::<Audio>()
+        .play(&tone(300.0, 1.0));
+    let b = app
+        .world_mut()
+        .resource_mut::<Audio>()
+        .play(&tone(300.0, 1.0));
+    assert_ne!(a, b);
+    step(&mut app, &clock, 1, 16);
+    assert!(app.world().resource::<Audio>().pending().is_empty());
+    assert_eq!(app.world().resource::<Audio>().stats().sent, 2);
+}
+
+#[test]
+fn muting_silences_and_unmuting_resumes_loops() {
+    let cap = Capture::new(RATE);
+    let heard = cap.handle();
+    let (mut app, clock) = app_with(cap);
+    let looped = Params {
+        looped: true,
+        ..Default::default()
+    };
+    app.world_mut()
+        .resource_mut::<Audio>()
+        .play_with(&tone(500.0, 0.25), looped);
+    step(&mut app, &clock, 10, 20);
+    app.world_mut().resource_mut::<Audio>().set_muted(true);
+    step(&mut app, &clock, 10, 20);
+    app.world_mut().resource_mut::<Audio>().set_muted(false);
+    step(&mut app, &clock, 10, 20);
+    let c = heard.lock().unwrap();
+    let l = analysis::channel(&c.samples, 0);
+    let ms = |m: usize| m * 48;
+    // the first frame starts the clock, so the mute lands at 180 ms and the unmute at 380
+    assert!(analysis::rms(&l[ms(20)..ms(170)]) > 0.1);
+    assert!(
+        analysis::peak(&l[ms(235)..ms(375)]) == 0.0,
+        "muted (after the 50 ms fade)"
+    );
+    assert!(
+        analysis::rms(&l[ms(440)..ms(570)]) > 0.1,
+        "the loop resumed"
+    );
+}
+
+#[test]
+fn a_full_ring_drops_plays_but_never_stops() {
+    let cap = Capture::new(RATE);
+    let heard = cap.handle();
+    let clock = ManualClock::new();
+    let mut app = App::headless(20, 5)
+        .clock(clock.clone())
+        .with_plugin(AudioPlugin::new(cap).capacity(8));
+    let s = tone(200.0, 5.0);
+    let first = app.world_mut().resource_mut::<Audio>().play(&s);
+    step(&mut app, &clock, 1, 16);
+    {
+        let mut a = app.world_mut().resource_mut::<Audio>();
+        for _ in 0..50 {
+            a.play(&s);
+        }
+        a.stop(first, 0.0);
+    }
+    step(&mut app, &clock, 1, 16);
+    let stats = app.world().resource::<Audio>().stats();
+    assert!(stats.dropped >= 40, "{stats:?}");
+    // the stop didn't fit this frame either; it's delivered next frame, not lost
+    step(&mut app, &clock, 2, 16);
+    let c = heard.lock().unwrap();
+    assert!(
+        c.log.iter().any(|l| l.command
+            == Command::Stop {
+                id: first,
+                fade: 0.0
+            }),
+        "the stop arrived"
+    );
+}
+
+/// An output that fails to start.
+struct Broken;
+impl AudioOutput for Broken {
+    fn rate(&self) -> u32 {
+        44_100
+    }
+    fn name(&self) -> String {
+        "broken".into()
+    }
+    fn start(&mut self, _: Renderer) -> Result<(), String> {
+        Err("no such device".into())
+    }
+    fn pump(&mut self, _: Duration) -> Pump {
+        Pump::Ok
+    }
+}
+
+#[test]
+fn a_failed_output_falls_back_to_silence() {
+    let (mut app, clock) = app_with(Broken);
+    assert_eq!(app.world().resource::<Audio>().output_name(), "silent");
+    app.world_mut()
+        .resource_mut::<Audio>()
+        .play(&tone(300.0, 0.1));
+    step(&mut app, &clock, 3, 16);
+}
+
+/// An output that loses its device once, at the 5th frame.
+struct Flaky {
+    starts: Rc<Cell<u32>>,
+    pumps: u32,
+}
+impl AudioOutput for Flaky {
+    fn rate(&self) -> u32 {
+        RATE
+    }
+    fn name(&self) -> String {
+        "flaky".into()
+    }
+    fn start(&mut self, _: Renderer) -> Result<(), String> {
+        self.starts.set(self.starts.get() + 1);
+        Ok(())
+    }
+    fn pump(&mut self, _: Duration) -> Pump {
+        self.pumps += 1;
+        if self.pumps == 5 {
+            Pump::Lost("unplugged".into())
+        } else {
+            Pump::Ok
+        }
+    }
+}
+
+#[test]
+fn a_lost_device_is_reopened_after_a_pause() {
+    let starts = Rc::new(Cell::new(0));
+    let (mut app, clock) = app_with(Flaky {
+        starts: starts.clone(),
+        pumps: 0,
+    });
+    assert_eq!(starts.get(), 1);
+    step(&mut app, &clock, 5, 100);
+    // lost: sounds queued meanwhile go nowhere, and nothing blocks
+    for _ in 0..5 {
+        app.world_mut()
+            .resource_mut::<Audio>()
+            .play(&tone(300.0, 0.1));
+        step(&mut app, &clock, 1, 100);
+    }
+    assert_eq!(starts.get(), 1, "waiting out the 1 s pause");
+    step(&mut app, &clock, 6, 100);
+    assert_eq!(starts.get(), 2, "reopened");
+    assert_eq!(app.world().resource::<Audio>().stats().restarts, 1);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Act {
+    Beep,
+}
+
+fn beeper(app: App) -> App {
+    let s = tone(660.0, 0.05).named("beep");
+    let mut app = app
+        .with_actions(ActionMap::new().with('b', Act::Beep))
+        .with_resource(0u32)
+        .checksum(|w| u64::from(*w.resource::<u32>()));
+    app.add_system(Stage::Update, move |w: &mut World| {
+        if w.resource::<ActionState<Act>>().just_triggered(Act::Beep) {
+            *w.resource_mut::<u32>() += 1;
+            w.resource_mut::<Audio>().play(&s);
+        }
+    });
+    app
+}
+
+#[test]
+fn replays_verify_with_sound_and_fast_ones_are_muted() {
+    // record with sound on
+    let clock = ManualClock::new();
+    let mut app = beeper(
+        App::headless(20, 5)
+            .record()
+            .clock(clock.clone())
+            .with_plugin(AudioPlugin::new(Capture::new(RATE))),
+    );
+    app.step().unwrap();
+    for i in 0..60 {
+        if i % 10 == 3 {
+            app.backend_mut::<HeadlessBackend>().unwrap().push_key('b');
+        }
+        clock.advance(Duration::from_millis(16));
+        app.step().unwrap();
+    }
+    let rec = app.recording().unwrap().clone();
+    assert_eq!(*app.world().resource::<u32>(), 6);
+    for speed in [1.0, 0.0, 4.0] {
+        let cap = Capture::new(RATE);
+        let heard = cap.handle();
+        let mut app = beeper(
+            App::headless(20, 5)
+                .clock(ManualClock::new())
+                .replay(
+                    rec.clone(),
+                    ReplayOptions {
+                        speed,
+                        ..Default::default()
+                    },
+                )
+                .with_plugin(AudioPlugin::new(cap)),
+        );
+        app.step_until(10_000, |a| {
+            a.world()
+                .get_resource::<ReplayStatus>()
+                .is_some_and(|s| s.finished)
+        })
+        .unwrap();
+        let status = *app.world().resource::<ReplayStatus>();
+        assert_eq!(
+            status.diverged_at, None,
+            "speed {speed}: sound never touches game state"
+        );
+        assert_eq!(*app.world().resource::<u32>(), 6);
+        let c = heard.lock().unwrap();
+        assert_eq!(
+            c.played().iter().filter(|n| **n == "beep").count(),
+            6,
+            "speed {speed}"
+        );
+        let loud = analysis::peak(&c.samples) > 0.0;
+        assert_eq!(loud, speed == 1.0, "speed {speed}: muted unless 1×");
+    }
+}
+
+#[test]
+fn the_default_output_respects_termarc_audio_off() {
+    // SAFETY: tests in this binary don't read TERMARC_AUDIO concurrently except this one
+    unsafe { std::env::set_var("TERMARC_AUDIO", "off") };
+    assert_eq!(termarc::audio::default_output().name(), "silent");
+    unsafe { std::env::remove_var("TERMARC_AUDIO") };
+    let _ = VoiceId(0);
+}

@@ -7,8 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["term"]
+default = ["term", "sound"]
 term = ["dep:termarc-term"]
+# play sound on the system's audio device (without it, `audio::default_output` is silent)
+sound = ["dep:termarc-audio-cpal"]
 gpu = ["dep:termarc-gpu"]
 
 [dependencies]
@@ -22,6 +24,9 @@ termarc-physics.workspace = true
 termarc-particles.workspace = true
 termarc-term = { workspace = true, optional = true }
 termarc-gpu = { workspace = true, optional = true }
+termarc-audio.workspace = true
+log = "0.4"
+termarc-audio-cpal = { workspace = true, optional = true }
 
 [dev-dependencies]
 vt100 = "0.18"

@@ -481,6 +481,8 @@ impl App {
                 total: p.rec.frames.len(),
                 ..Default::default()
             });
+            // so plugins can tell how fast the replay runs (audio mutes when it isn't 1×)
+            self.world.insert_resource(p.opts);
         }
         if let Some(r) = &mut self.recorder {
             r.rec.viewport = self.world.resource::<Viewport>().size;

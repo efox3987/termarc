@@ -36,6 +36,34 @@
 //! and `term` (terminal backend).
 
 pub use termarc_core as core;
+
+/// Sound: [`termarc_audio`] plus the system's audio device.
+pub mod audio {
+    pub use termarc_audio::*;
+
+    /// The system's default sound device, or silence when there is none, when the `sound`
+    /// feature is off, or when `TERMARC_AUDIO=off` (logged either way).
+    pub fn default_output() -> Box<dyn AudioOutput> {
+        if std::env::var("TERMARC_AUDIO").is_ok_and(|v| v == "off" || v == "0") {
+            return Box::new(NullOutput::new());
+        }
+        #[cfg(feature = "sound")]
+        match termarc_audio_cpal::CpalOutput::open() {
+            Ok(out) => return Box::new(out),
+            Err(e) => log::warn!("audio: {e}; continuing silently"),
+        }
+        Box::new(NullOutput::new())
+    }
+
+    /// [`AudioPlugin`] on the default device, or silent if `muted`.
+    pub fn plugin(muted: bool) -> AudioPlugin {
+        if muted {
+            AudioPlugin::silent()
+        } else {
+            AudioPlugin::boxed(default_output())
+        }
+    }
+}
 pub use termarc_ecs as ecs;
 pub use termarc_engine as engine;
 #[cfg(feature = "gpu")]
@@ -52,6 +80,9 @@ pub use termarc_core::{Error, Result};
 
 /// Everything a typical game needs.
 pub mod prelude {
+    pub use termarc_audio::{
+        Audio, AudioPlugin, Bus, Capture, NullOutput, Params, Sound, Tween, VoiceId,
+    };
     pub use termarc_core::{
         Attrs, Color, Dir, Error, Glyph, Named, Point, Rect, Result, Rng, Size, Vec2,
     };

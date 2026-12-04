@@ -14,10 +14,10 @@ cargo test --release -q -p cavefall --test playthrough -- --ignored
 echo "== doctest";cargo test --workspace --doc
 echo "== docs";   RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps -q
 
-echo "== backend isolation (crossterm, wgpu, winit stay out of the engine crates)"
-for c in termarc-core termarc-ecs termarc-input termarc-render termarc-grid termarc-engine termarc-physics termarc-particles; do
+echo "== backend isolation (crossterm, wgpu, winit, cpal stay out of the engine crates)"
+for c in termarc-core termarc-ecs termarc-input termarc-render termarc-grid termarc-engine termarc-physics termarc-particles termarc-audio; do
   tree=$(cargo tree -p "$c" -e normal) || { echo "ERROR: cargo tree failed for $c"; exit 1; }
-  for dep in crossterm wgpu winit; do
+  for dep in crossterm wgpu winit cpal; do
     if grep -qE "^[│├└ ─]*$dep v" <<<"$tree"; then
       echo "ERROR: $c depends on $dep"; exit 1
     fi

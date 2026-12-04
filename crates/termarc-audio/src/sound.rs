@@ -19,6 +19,7 @@ pub struct Sound {
     channels: u8,
     rate: u32,
     loop_range: Option<LoopRange>,
+    name: &'static str,
 }
 
 impl Sound {
@@ -44,7 +45,19 @@ impl Sound {
             channels,
             rate,
             loop_range: None,
+            name: "",
         }
+    }
+
+    /// This sound with a name (shown in captured event logs and debug output).
+    pub fn named(mut self, name: &'static str) -> Sound {
+        self.name = name;
+        self
+    }
+
+    /// Its name ("" if none).
+    pub fn name(&self) -> &'static str {
+        self.name
     }
 
     /// A mono sound of `seconds` from `f(t)`, `t` in seconds.
@@ -191,6 +204,7 @@ impl Sound {
             channels: self.channels,
             rate,
             loop_range,
+            name: self.name,
         }
     }
 }

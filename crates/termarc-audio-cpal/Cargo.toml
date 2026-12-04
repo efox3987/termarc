@@ -1,0 +1,15 @@
+[package]
+name = "termarc-audio-cpal"
+description = "Sound-device output for termarc-audio, through cpal (CoreAudio, ALSA/PulseAudio, WASAPI)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+termarc-audio.workspace = true
+cpal = "0.16"
+log = "0.4"
+
+[lints]
+workspace = true

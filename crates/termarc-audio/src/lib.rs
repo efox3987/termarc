@@ -12,13 +12,23 @@
 //!   starts and stops), mixed through [`Bus`]es into a master.
 //!
 //! Output is interleaved stereo `f32` at the mixer's sample rate.
+//!
+//! In a game, add [`AudioPlugin`] with an [`AudioOutput`] (a device from
+//! `termarc-audio-cpal`, [`NullOutput`] for silence, [`Capture`] for tests) and call
+//! [`Audio`]'s methods from systems.
 
 pub mod analysis;
 mod mixer;
+mod output;
+mod plugin;
+pub mod realtime;
 mod sound;
 pub mod wav;
 
 pub use mixer::{Bus, Command, Mixer, Params, Target, Tween, VoiceId, at_frame, render_offline};
+pub use output::{AudioOutput, Capture, Captured, NullOutput, Pump};
+pub use plugin::{Audio, AudioPlugin, AudioStats, Listener};
+pub use realtime::{Logged, Renderer, Sender};
 pub use sound::{LoopRange, Sound};
 
 /// The sample rate used when nothing else decides it (and by tests).

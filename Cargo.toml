@@ -21,6 +21,8 @@ termarc-particles = { path = "crates/termarc-particles" }
 termarc-gpu = { path = "crates/termarc-gpu" }
 termarc-light = { path = "crates/termarc-light" }
 termarc-raycast = { path = "crates/termarc-raycast" }
+termarc-audio = { path = "crates/termarc-audio" }
+termarc-audio-cpal = { path = "crates/termarc-audio-cpal" }
 insta = "1"
 proptest = "1"
 

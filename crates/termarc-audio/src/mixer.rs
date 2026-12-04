@@ -323,6 +323,9 @@ pub struct Mixer {
     frame: u64,
     stolen: u64,
     dropped: u64,
+    /// Sounds of finished or replaced voices, handed back by [`Mixer::take_retired`] so the
+    /// last reference is never dropped (and freed) on the audio thread.
+    retired: Vec<Sound>,
 }
 
 impl std::fmt::Debug for Mixer {
@@ -348,6 +351,7 @@ impl Mixer {
             frame: 0,
             stolen: 0,
             dropped: 0,
+            retired: Vec::with_capacity(max_voices * 2 + 16),
         }
     }
 
@@ -384,6 +388,19 @@ impl Mixer {
     /// Sounds not started because every voice outranked them.
     pub fn dropped(&self) -> u64 {
         self.dropped
+    }
+
+    /// Keep `sound` to hand back later. If the list is full (nobody is collecting), the
+    /// sound is dropped here instead: correct, just not allocation-free.
+    fn retire(&mut self, sound: Sound) {
+        if self.retired.len() < self.retired.capacity() {
+            self.retired.push(sound);
+        }
+    }
+
+    /// Sounds no longer playing, for the caller to drop (off the audio thread).
+    pub fn take_retired(&mut self) -> impl Iterator<Item = Sound> + '_ {
+        self.retired.drain(..)
     }
 
     fn frames_for(&self, seconds: f32) -> u32 {
@@ -459,6 +476,7 @@ impl Mixer {
     fn play(&mut self, id: VoiceId, sound: Sound, params: Params) {
         let p = params.sanitised();
         if sound.frames() == 0 {
+            self.retire(sound);
             return;
         }
         let voice = Voice {
@@ -481,16 +499,16 @@ impl Mixer {
             delay: u64::from(self.frames_for(p.delay)),
         };
         // the same id again replaces the old voice
-        if let Some(slot) = self
+        if let Some(i) = self
             .voices
-            .iter_mut()
-            .find(|v| v.as_ref().is_some_and(|v| v.id == id))
+            .iter()
+            .position(|v| v.as_ref().is_some_and(|v| v.id == id))
         {
-            *slot = Some(voice);
+            self.put(i, voice);
             return;
         }
-        if let Some(slot) = self.voices.iter_mut().find(|v| v.is_none()) {
-            *slot = Some(voice);
+        if let Some(i) = self.voices.iter().position(|v| v.is_none()) {
+            self.put(i, voice);
             return;
         }
         // full: steal the lowest-priority, quietest voice, if the newcomer ranks as high
@@ -507,10 +525,20 @@ impl Mixer {
             .map(|(i, v)| (i, v.priority));
         match victim {
             Some((i, prio)) if prio <= p.priority => {
-                self.voices[i] = Some(voice);
+                self.put(i, voice);
                 self.stolen += 1;
             }
-            _ => self.dropped += 1,
+            _ => {
+                self.dropped += 1;
+                self.retire(voice.sound);
+            }
+        }
+    }
+
+    /// Put `voice` in slot `i`, retiring whatever was there.
+    fn put(&mut self, i: usize, voice: Voice) {
+        if let Some(old) = self.voices[i].replace(voice) {
+            self.retire(old.sound);
         }
     }
 
@@ -530,11 +558,11 @@ impl Mixer {
         for s in &mut self.scratch {
             s[..n * 2].fill(0.0);
         }
-        for slot in &mut self.voices {
-            if let Some(v) = slot {
+        for i in 0..self.voices.len() {
+            if let Some(v) = &mut self.voices[i] {
                 let alive = v.mix(&mut self.scratch[v.bus.index()], n);
-                if !alive {
-                    *slot = None;
+                if !alive && let Some(old) = self.voices[i].take() {
+                    self.retire(old.sound);
                 }
             }
         }

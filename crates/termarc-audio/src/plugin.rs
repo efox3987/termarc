@@ -1,0 +1,393 @@
+//! The game's side: the [`Audio`] resource and [`AudioPlugin`].
+
+use std::cell::RefCell;
+use std::time::Duration;
+
+use termarc_core::Vec2;
+use termarc_ecs::World;
+use termarc_engine::{App, Plugin, ReplayOptions, ReplayStatus, Stage, Time};
+
+use crate::mixer::{Bus, Command, Mixer, Params, Tween, VoiceId};
+use crate::output::{AudioOutput, NullOutput, Pump};
+use crate::realtime::{Sender, channel};
+use crate::sound::Sound;
+
+/// Where the player hears from (for positional sound).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Listener {
+    /// Position, in the game's world units.
+    pub pos: Vec2,
+    /// Facing, radians (0 = +x, counter-clockwise; the game's own convention for "ahead").
+    pub yaw: f32,
+}
+
+/// Counters for tuning and tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AudioStats {
+    /// Commands delivered to the audio thread.
+    pub sent: u64,
+    /// Sounds not played because the command ring was full.
+    pub dropped: u64,
+    /// Times the output was lost and reopened.
+    pub restarts: u64,
+}
+
+/// Play sounds: a resource. Calls queue commands; they reach the audio thread at the end of
+/// the frame. Ids are handed out here, so playing never waits.
+///
+/// Audio is output only: nothing here feeds back into game state, so recordings and
+/// replays are unaffected by whether (or how) sound plays.
+pub struct Audio {
+    sender: Option<Sender>,
+    pending: Vec<Command>,
+    next_id: u64,
+    rate: u32,
+    master: f32,
+    muted: bool,
+    suppressed: bool,
+    applied_master: f32,
+    listener: Listener,
+    stats: AudioStats,
+    output: String,
+    audible: bool,
+}
+
+impl std::fmt::Debug for Audio {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Audio")
+            .field("output", &self.output)
+            .field("pending", &self.pending.len())
+            .field("stats", &self.stats)
+            .finish()
+    }
+}
+
+impl Audio {
+    fn new(rate: u32) -> Audio {
+        Audio {
+            sender: None,
+            pending: Vec::new(),
+            next_id: 1,
+            rate,
+            master: 1.0,
+            muted: false,
+            suppressed: false,
+            applied_master: 1.0,
+            listener: Listener::default(),
+            stats: AudioStats::default(),
+            output: String::new(),
+            audible: false,
+        }
+    }
+
+    /// A fresh voice id (to start a sound with later, or to name one now).
+    pub fn new_id(&mut self) -> VoiceId {
+        let id = VoiceId(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    /// Play `sound` once on the effects bus.
+    pub fn play(&mut self, sound: &Sound) -> VoiceId {
+        self.play_with(sound, Params::default())
+    }
+
+    /// Play `sound` once on `bus`.
+    pub fn play_on(&mut self, sound: &Sound, bus: Bus) -> VoiceId {
+        self.play_with(
+            sound,
+            Params {
+                bus,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Play `sound` with full control.
+    pub fn play_with(&mut self, sound: &Sound, params: Params) -> VoiceId {
+        let id = self.new_id();
+        self.play_as(id, sound, params);
+        id
+    }
+
+    /// Play `sound` as voice `id` (replacing whatever `id` was playing).
+    pub fn play_as(&mut self, id: VoiceId, sound: &Sound, params: Params) {
+        self.pending.push(Command::Play {
+            id,
+            sound: sound.clone(),
+            params,
+        });
+    }
+
+    /// Fade voice `id` out over `fade` seconds.
+    pub fn stop(&mut self, id: VoiceId, fade: f32) {
+        self.pending.push(Command::Stop { id, fade });
+    }
+
+    /// Change a playing voice smoothly.
+    pub fn set(&mut self, id: VoiceId, tween: Tween) {
+        self.pending.push(Command::Set { id, tween });
+    }
+
+    /// Fade every voice out.
+    pub fn stop_all(&mut self, fade: f32) {
+        self.pending.push(Command::StopAll { fade });
+    }
+
+    /// Set a bus's volume over `seconds`.
+    pub fn bus_volume(&mut self, bus: Bus, volume: f32, seconds: f32) {
+        self.pending.push(Command::BusVolume {
+            bus,
+            volume,
+            seconds,
+        });
+    }
+
+    /// The master volume (0..; 1 = unchanged).
+    pub fn master(&self) -> f32 {
+        self.master
+    }
+
+    /// Set the master volume.
+    pub fn set_master(&mut self, volume: f32) {
+        self.master = if volume.is_finite() {
+            volume.max(0.0)
+        } else {
+            1.0
+        };
+    }
+
+    /// Whether sound is muted.
+    pub fn muted(&self) -> bool {
+        self.muted
+    }
+
+    /// Mute or unmute everything (loops keep their place, so unmuting resumes them).
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+    }
+
+    /// Where the player hears from.
+    pub fn listener(&self) -> Listener {
+        self.listener
+    }
+
+    /// Move the listener.
+    pub fn set_listener(&mut self, listener: Listener) {
+        self.listener = listener;
+    }
+
+    /// The mixer's sample rate.
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// The output in use ("silent" if none).
+    pub fn output_name(&self) -> &str {
+        &self.output
+    }
+
+    /// Whether sound actually comes out of a device.
+    pub fn audible(&self) -> bool {
+        self.audible
+    }
+
+    /// Counters.
+    pub fn stats(&self) -> AudioStats {
+        self.stats
+    }
+
+    /// Commands waiting for the end of the frame.
+    pub fn pending(&self) -> &[Command] {
+        &self.pending
+    }
+
+    /// Send what's queued (the plugin does this in `Stage::Last`). Plays that don't fit in
+    /// the ring are dropped and counted; other commands wait for the next frame, so a stop
+    /// or volume change is never lost.
+    pub fn flush(&mut self) {
+        let effective = if self.muted || self.suppressed {
+            0.0
+        } else {
+            self.master
+        };
+        if effective != self.applied_master {
+            // a fast replay mutes at once (its first sounds may come within a few frames);
+            // the player's own mute and volume changes glide
+            let seconds = if self.suppressed { 0.005 } else { 0.05 };
+            self.pending.push(Command::MasterVolume {
+                volume: effective,
+                seconds,
+            });
+            self.applied_master = effective;
+        }
+        let Some(sender) = &mut self.sender else {
+            self.pending.clear();
+            return;
+        };
+        sender.collect();
+        let mut kept = 0;
+        for i in 0..self.pending.len() {
+            let cmd = std::mem::replace(&mut self.pending[i], Command::StopAll { fade: 0.0 });
+            match sender.send(cmd) {
+                Ok(()) => self.stats.sent += 1,
+                Err(Command::Play { .. }) => self.stats.dropped += 1,
+                Err(other) => {
+                    self.pending[kept] = other;
+                    kept += 1;
+                }
+            }
+        }
+        self.pending.truncate(kept);
+    }
+
+    fn connect(&mut self, sender: Sender, output: &dyn AudioOutput) {
+        self.rate = sender.rate();
+        self.sender = Some(sender);
+        self.output = output.name();
+        self.audible = output.audible();
+        // a fresh mixer starts at full volume
+        self.applied_master = 1.0;
+    }
+}
+
+/// The output and how to rebuild its mixer (a resource the plugin owns).
+struct AudioDriver {
+    output: Box<dyn AudioOutput>,
+    voices: usize,
+    capacity: usize,
+    retry_at: Option<Duration>,
+    backoff: Duration,
+}
+
+impl AudioDriver {
+    /// Start `output` with a fresh mixer; on failure fall back to silence.
+    fn start(&mut self, audio: &mut Audio) {
+        let mixer = Mixer::new(self.output.rate(), self.voices);
+        let (sender, renderer) = channel(mixer, self.capacity);
+        match self.output.start(renderer) {
+            Ok(()) => {
+                log::info!("audio: {}", self.output.name());
+                audio.connect(sender, &*self.output);
+            }
+            Err(e) => {
+                log::warn!(
+                    "audio: {} failed ({e}); continuing silently",
+                    self.output.name()
+                );
+                self.output = Box::new(NullOutput::new());
+                let mixer = Mixer::new(self.output.rate(), self.voices);
+                let (sender, renderer) = channel(mixer, self.capacity);
+                let _ = self.output.start(renderer);
+                audio.connect(sender, &*self.output);
+            }
+        }
+    }
+}
+
+/// Adds sound to an app: an [`Audio`] resource whose commands go to `output` at the end of
+/// every frame.
+///
+/// - The mix runs on the output's thread; this side never blocks on it.
+/// - If the output fails to start, the game continues silently (logged).
+/// - If a device is lost mid-run, it is reopened with a growing pause (1 s, 2 s, … 10 s);
+///   sounds playing at the time are lost, new ones play once it's back.
+/// - During a replay at any speed other than 1×, sound is muted.
+pub struct AudioPlugin {
+    output: RefCell<Option<Box<dyn AudioOutput>>>,
+    voices: usize,
+    capacity: usize,
+}
+
+impl AudioPlugin {
+    /// Sound through `output`.
+    pub fn new(output: impl AudioOutput) -> AudioPlugin {
+        AudioPlugin::boxed(Box::new(output))
+    }
+
+    /// Sound through a boxed output.
+    pub fn boxed(output: Box<dyn AudioOutput>) -> AudioPlugin {
+        AudioPlugin {
+            output: RefCell::new(Some(output)),
+            voices: 64,
+            capacity: 1024,
+        }
+    }
+
+    /// No sound (the `Audio` resource still works, so game code needs no special case).
+    pub fn silent() -> AudioPlugin {
+        AudioPlugin::new(NullOutput::new())
+    }
+
+    /// The voice pool's size (default 64).
+    pub fn voices(mut self, n: usize) -> AudioPlugin {
+        self.voices = n.max(1);
+        self
+    }
+
+    /// Commands in flight per frame (default 1024).
+    pub fn capacity(mut self, n: usize) -> AudioPlugin {
+        self.capacity = n.max(1);
+        self
+    }
+}
+
+impl Plugin for AudioPlugin {
+    fn build(&self, app: &mut App) {
+        let output = self
+            .output
+            .borrow_mut()
+            .take()
+            .unwrap_or_else(|| Box::new(NullOutput::new()));
+        let mut audio = Audio::new(output.rate());
+        let mut driver = AudioDriver {
+            output,
+            voices: self.voices,
+            capacity: self.capacity,
+            retry_at: None,
+            backoff: Duration::from_secs(1),
+        };
+        driver.start(&mut audio);
+        app.insert_resource(audio);
+        app.insert_resource(driver);
+        app.add_system(Stage::Last, audio_frame);
+    }
+}
+
+/// End of frame: mute fast replays, send commands, keep the output alive.
+fn audio_frame(w: &mut World) {
+    let (dt, now) = {
+        let t = w.resource::<Time>();
+        (t.delta, t.elapsed)
+    };
+    let replaying_fast = match (
+        w.get_resource::<ReplayStatus>(),
+        w.get_resource::<ReplayOptions>(),
+    ) {
+        (Some(s), Some(o)) => !s.finished && o.speed != 1.0,
+        _ => false,
+    };
+    let mut audio = w.resource_mut::<Audio>();
+    let mut driver = w.resource_mut::<AudioDriver>();
+    audio.suppressed = replaying_fast;
+    if let Some(at) = driver.retry_at {
+        if now >= at {
+            driver.retry_at = None;
+            audio.stats.restarts += 1;
+            driver.start(&mut audio);
+        } else {
+            audio.pending.clear();
+            return;
+        }
+    }
+    audio.flush();
+    if let Pump::Lost(why) = driver.output.pump(dt) {
+        log::warn!(
+            "audio: output lost ({why}); retrying in {:?}",
+            driver.backoff
+        );
+        audio.sender = None;
+        driver.retry_at = Some(now + driver.backoff);
+        driver.backoff = (driver.backoff * 2).min(Duration::from_secs(10));
+    }
+}
