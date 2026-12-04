@@ -1,6 +1,6 @@
 use crate::{
     BrailleCanvas, DrawCmd, Frame, GridView, HalfBlockCanvas, Layer, LightMode, LightScene,
-    PixelFallback,
+    PixelFallback, Scene3D,
 };
 use std::fmt::Write as _;
 use termarc_core::{Color, Glyph, Point, Rect, Size, Vec2};
@@ -114,6 +114,13 @@ impl CellBuffer {
                 self.draw_grid_view(layer, view, *dest, &clip);
                 continue;
             }
+            if let DrawCmd::Scene3D { scene, dest } = cmd {
+                if let Some(start) = run_start.take() {
+                    self.draw_pixels(layer, &layer.cmds[start..i], &clip);
+                }
+                self.draw_scene3d(layer, scene, *dest, &clip);
+                continue;
+            }
             if let DrawCmd::Light(scene) = cmd {
                 // light covers everything drawn so far, including this layer's pixel run
                 if let Some(start) = run_start.take() {
@@ -134,7 +141,8 @@ impl CellBuffer {
                 | DrawCmd::Points(_)
                 | DrawCmd::Image { .. }
                 | DrawCmd::Light(_)
-                | DrawCmd::GridView { .. } => {}
+                | DrawCmd::GridView { .. }
+                | DrawCmd::Scene3D { .. } => {}
                 DrawCmd::Glyph { pos, glyph } => {
                     self.put(*pos + off, *glyph, &clip);
                 }
@@ -284,9 +292,8 @@ impl CellBuffer {
         }
     }
 
-    /// A 3D view in half-blocks (two square-ish pixels per cell), colours quantised to 32
-    /// levels per channel.
-    fn draw_grid_view(&mut self, layer: &Layer, view: &GridView, dest: (Vec2, Vec2), clip: &Rect) {
+    /// The cell rectangle a 3D view covers: (x0, y0, w, h), or `None` if empty or absurd.
+    fn view_cells(layer: &Layer, dest: (Vec2, Vec2)) -> Option<(i32, i32, i32, i32)> {
         let off = Vec2::new(layer.offset.x as f32, layer.offset.y as f32);
         let a = layer.space.to_cells(dest.0) + off;
         let b = layer.space.to_cells(dest.0 + dest.1) + off;
@@ -294,9 +301,33 @@ impl CellBuffer {
         let (y0, y1) = (a.y.min(b.y).round() as i32, a.y.max(b.y).round() as i32);
         let (w, h) = (x1 - x0, y1 - y0);
         if w <= 0 || h <= 0 || w > 4096 || h > 4096 {
-            return;
+            return None;
         }
+        Some((x0, y0, w, h))
+    }
+
+    /// A mesh scene in half-blocks, rasterized on the CPU at two pixels per cell.
+    fn draw_scene3d(&mut self, layer: &Layer, scene: &Scene3D, dest: (Vec2, Vec2), clip: &Rect) {
+        let Some((x0, y0, w, h)) = Self::view_cells(layer, dest) else {
+            return;
+        };
+        let px = termarc_mesh::raster::render(scene, w as u32, 2 * h as u32);
+        self.put_half_blocks(&px, x0, y0, w, h, clip);
+    }
+
+    /// A 3D view in half-blocks (two square-ish pixels per cell), colours quantised to 32
+    /// levels per channel.
+    fn draw_grid_view(&mut self, layer: &Layer, view: &GridView, dest: (Vec2, Vec2), clip: &Rect) {
+        let Some((x0, y0, w, h)) = Self::view_cells(layer, dest) else {
+            return;
+        };
         let px = termarc_raycast::render(view, w as u32, 2 * h as u32);
+        self.put_half_blocks(&px, x0, y0, w, h, clip);
+    }
+
+    /// Linear pixels (`w` × `2h`) as half-block cells from (`x0`, `y0`), colours quantised to
+    /// 32 levels per channel.
+    fn put_half_blocks(&mut self, px: &[[f32; 3]], x0: i32, y0: i32, w: i32, h: i32, clip: &Rect) {
         let q = |c: [f32; 3]| {
             let v = |l: f32| {
                 let s = linear_to_srgb(l.clamp(0.0, 1.0));

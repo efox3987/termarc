@@ -2,6 +2,7 @@ use crate::pixels::{Image, ImageRect, PixelSpace, Points, Sampling, Shape};
 use crate::{BorderStyle, Camera, Style};
 use termarc_core::{Color, Glyph, Point, Rect, Size, Vec2};
 use termarc_light::LightScene;
+use termarc_mesh::Scene3D;
 use termarc_raycast::GridView;
 
 /// A single backend-agnostic drawing instruction, in layer-local coordinates.
@@ -93,6 +94,14 @@ pub enum DrawCmd {
         /// Where, in layer units.
         dest: (Vec2, Vec2),
     },
+    /// A 3D scene of triangle meshes filling `dest` (top-left and size, in layer units).
+    /// With real pixels it's rasterized on the GPU; in a terminal, on the CPU per half-block.
+    Scene3D {
+        /// What to show.
+        scene: Box<Scene3D>,
+        /// Where, in layer units.
+        dest: (Vec2, Vec2),
+    },
 }
 
 impl DrawCmd {
@@ -105,6 +114,7 @@ impl DrawCmd {
                 | DrawCmd::Image { .. }
                 | DrawCmd::Light(_)
                 | DrawCmd::GridView { .. }
+                | DrawCmd::Scene3D { .. }
         )
     }
 }
@@ -271,6 +281,13 @@ impl LayerMut<'_> {
             world_version: view.world.version(),
             textures_version: view.textures.version(),
             view: Box::new(view),
+            dest: (pos, size),
+        })
+    }
+    /// A 3D mesh scene filling `size` layer units from `pos` (see [`DrawCmd::Scene3D`]).
+    pub fn scene3d(&mut self, scene: Scene3D, pos: Vec2, size: Vec2) -> &mut Self {
+        self.push(DrawCmd::Scene3D {
+            scene: Box::new(scene),
             dest: (pos, size),
         })
     }

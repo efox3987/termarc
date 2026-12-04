@@ -2755,6 +2755,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "termarc-mesh"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "termarc-core",
+ "termarc-light",
+]
+
+[[package]]
 name = "termarc-particles"
 version = "0.1.0"
 dependencies = [
@@ -2797,6 +2807,7 @@ dependencies = [
  "termarc-core",
  "termarc-input",
  "termarc-light",
+ "termarc-mesh",
  "termarc-raycast",
  "unicode-width",
 ]

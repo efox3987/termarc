@@ -19,63 +19,8 @@ use termarc_light::{DISC, EARLY, linear, texel_rotation};
 
 pub use world::{Cell, Change, GridWorld, SKY, TEX, Texture, TextureSet, WorldData};
 
-/// A 3D vector.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Vec3 {
-    /// x.
-    pub x: f32,
-    /// y.
-    pub y: f32,
-    /// z.
-    pub z: f32,
-}
-
-impl Vec3 {
-    /// A vector.
-    pub const fn new(x: f32, y: f32, z: f32) -> Vec3 {
-        Vec3 { x, y, z }
-    }
-    /// From a map position and a height.
-    pub fn at(p: Vec2, z: f32) -> Vec3 {
-        Vec3::new(p.x, p.y, z)
-    }
-    /// The map position.
-    pub fn xy(self) -> Vec2 {
-        Vec2::new(self.x, self.y)
-    }
-    /// Dot product.
-    pub fn dot(self, o: Vec3) -> f32 {
-        self.x * o.x + self.y * o.y + self.z * o.z
-    }
-    /// Length.
-    pub fn length(self) -> f32 {
-        self.dot(self).sqrt()
-    }
-    /// Unit length (zero stays zero).
-    pub fn normalize(self) -> Vec3 {
-        let l = self.length();
-        if l > 0.0 { self * (1.0 / l) } else { self }
-    }
-}
-
-impl std::ops::Add for Vec3 {
-    type Output = Vec3;
-    fn add(self, o: Vec3) -> Vec3 {
-        Vec3::new(self.x + o.x, self.y + o.y, self.z + o.z)
-    }
-}
-impl std::ops::Sub for Vec3 {
-    type Output = Vec3;
-    fn sub(self, o: Vec3) -> Vec3 {
-        Vec3::new(self.x - o.x, self.y - o.y, self.z - o.z)
-    }
-}
-impl std::ops::Mul<f32> for Vec3 {
-    type Output = Vec3;
-    fn mul(self, k: f32) -> Vec3 {
-        Vec3::new(self.x * k, self.y * k, self.z * k)
-    }
-}
+/// A 3D vector (termarc-core's, re-exported: z up).
+pub use termarc_core::Vec3;
 
 /// What a ray hit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -17,6 +17,7 @@ pub mod image_io;
 pub mod images;
 pub mod input;
 pub mod light;
+pub mod mesh;
 mod offscreen;
 pub mod procedural;
 pub mod reference;

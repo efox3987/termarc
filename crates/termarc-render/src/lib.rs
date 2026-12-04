@@ -30,6 +30,10 @@ pub use termarc_light::{Cone, Light, LightMode, LightScene, Occluders};
 pub use termarc_raycast as raycast;
 pub use termarc_raycast::GridView;
 
+/// Triangle meshes in 3D (re-exported from `termarc-mesh`).
+pub use termarc_mesh as mesh;
+pub use termarc_mesh::Scene3D;
+
 /// The colour `Color::Reset` stands for as a foreground, where a backend must pick one
 /// (pixel renderers, SVG export, lighting).
 pub const DEFAULT_FG: (u8, u8, u8) = (204, 204, 204);

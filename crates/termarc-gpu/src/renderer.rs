@@ -12,6 +12,7 @@ use crate::frame::{Band, bands};
 use crate::gridview::{GridViewPass, ViewUploads};
 use crate::images::{ImageInst, ImagePass, ImageUploads, image_inst};
 use crate::light::{LightPass, LightUploads};
+use crate::mesh::{MeshPass, MeshUploads};
 use crate::shapes::{Placement, Prim, ShapePass, push_cmd};
 use crate::timer::{GpuTimer, GpuTimes};
 
@@ -23,6 +24,7 @@ enum Step {
     Image { inst: u32, id: u64 },
     Light(usize),
     View(usize),
+    Scene(usize),
 }
 
 /// What the last frame did.
@@ -46,6 +48,8 @@ pub struct FrameStats {
     pub lights: LightUploads,
     /// Grid views drawn and their uploads.
     pub views: ViewUploads,
+    /// Mesh scenes drawn and their uploads.
+    pub meshes: MeshUploads,
 }
 
 /// Draws whole frames.
@@ -57,6 +61,8 @@ pub struct FrameRenderer {
     light_count: usize,
     views: GridViewPass,
     view_count: usize,
+    meshes: MeshPass,
+    mesh_count: usize,
     buffers: Vec<CellBuffer>,
     prims: Vec<Prim>,
     verts: Vec<[f32; 2]>,
@@ -82,6 +88,8 @@ impl FrameRenderer {
             light_count: 0,
             views: GridViewPass::new(gpu, format),
             view_count: 0,
+            meshes: MeshPass::new(gpu, format),
+            mesh_count: 0,
             buffers: Vec::new(),
             prims: Vec::new(),
             verts: Vec::new(),
@@ -123,6 +131,7 @@ impl FrameRenderer {
         self.images.begin_frame();
         self.lights.begin_frame();
         self.views.begin_frame();
+        self.meshes.begin_frame();
         let mut stats = FrameStats {
             bands: bands.len(),
             ..Default::default()
@@ -138,6 +147,13 @@ impl FrameRenderer {
             stats.image_uploads = ImageUploads::default();
             self.light_count = 0;
             self.view_count = 0;
+            self.mesh_count = 0;
+            // a retry finds everything uploaded: keep the bytes, recount the draws
+            stats.meshes = MeshUploads {
+                mesh_bytes: stats.meshes.mesh_bytes,
+                texture_bytes: stats.meshes.texture_bytes,
+                ..MeshUploads::default()
+            };
             let mut cell_band = 0;
             for (i, band) in bands.iter().enumerate() {
                 match band {
@@ -163,6 +179,17 @@ impl FrameRenderer {
                                     .prepare(gpu, k, view, *dest, &at, &mut stats.views);
                                 self.view_count += 1;
                                 self.plan.push(Step::View(k));
+                                continue;
+                            }
+                            if let DrawCmd::Scene3D { scene, dest } = item.cmd {
+                                let k = self.mesh_count;
+                                if self
+                                    .meshes
+                                    .prepare(gpu, k, scene, *dest, &at, &mut stats.meshes)
+                                {
+                                    self.mesh_count += 1;
+                                    self.plan.push(Step::Scene(k));
+                                }
                                 continue;
                             }
                             if let DrawCmd::Light(scene) = item.cmd {
@@ -234,14 +261,22 @@ impl FrameRenderer {
                 Step::Image { inst, id } => self.images.draw(pass, *inst, *id),
                 Step::Light(k) => self.lights.draw(pass, *k),
                 Step::View(k) => self.views.draw(pass, *k),
+                Step::Scene(k) => self.meshes.draw(pass, *k),
             }
         }
     }
 
-    /// Record compute work the planned draws need (light tracing), before the render pass.
+    /// Record the work the planned draws need before the frame's render pass: light
+    /// tracing, and each mesh scene's offscreen pass.
     pub fn encode_compute(&self, enc: &mut wgpu::CommandEncoder) {
         let ts = self.timer.as_ref().and_then(GpuTimer::compute_writes);
         self.lights.encode(enc, self.light_count, ts);
+        self.meshes.encode(enc, self.mesh_count);
+    }
+
+    /// Meshes and textures the mesh pass holds on the GPU.
+    pub fn mesh_cache(&self) -> (usize, usize) {
+        self.meshes.cached()
     }
 
     /// Measure GPU pass times (if the device supports timestamp queries). Returns whether

@@ -84,7 +84,8 @@ pub mod prelude {
         Audio, AudioPlugin, Bus, Capture, NullOutput, Params, Sound, Tween, VoiceId,
     };
     pub use termarc_core::{
-        Attrs, Color, Dir, Error, Glyph, Named, Point, Rect, Result, Rng, Size, Vec2,
+        Attrs, Color, Dir, Error, Glyph, Mat4, Named, Point, Quat, Rect, Result, Rng, Size, Vec2,
+        Vec3, Vec4,
     };
     pub use termarc_ecs::{
         Bundle, Commands, Entity, EventReader, Events, Res, ResMut, With, Without, World,
@@ -108,6 +109,7 @@ pub mod prelude {
         BodyKind, Circle, Collider, CollisionEvent, Contacts, DestructionPlugin, PHYSICS,
         PhysicsPlugin, PhysicsSettings, RigidBody, Rubble, Terrain, Tile, blast, inertia,
     };
+    pub use termarc_render::mesh::{Camera3, Material, Mesh, MeshTexture, Scene3D};
     pub use termarc_render::{
         Backend, BackendRequest, BorderStyle, BrailleCanvas, Camera, Cap, Capabilities, CellBuffer,
         ColorDepth, Frame, HalfBlockCanvas, HeadlessBackend, Image, LayerMut, Line, PixelFallback,

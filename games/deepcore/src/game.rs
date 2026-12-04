@@ -307,7 +307,7 @@ fn fly(w: &mut World, dt: f32, nav: &Nav) {
                 if s.kind == Shot::Charge {
                     s.vel.z -= GRAVITY * h;
                 }
-                s.pos = s.pos + s.vel * h;
+                s.pos += s.vel * h;
                 if solid_at(d, s.pos) {
                     match s.kind {
                         Shot::Charge => blasts.push(prev),

@@ -385,6 +385,10 @@ pub fn render_frame_with(
                         draw_view(&mut canvas, view, *dest, &at);
                         continue;
                     }
+                    if let DrawCmd::Scene3D { scene, dest } = item.cmd {
+                        draw_scene3d(&mut canvas, scene, *dest, &at);
+                        continue;
+                    }
                     if let DrawCmd::Light(scene) = item.cmd {
                         apply_light(&mut canvas, scene, &at, layout.target, light_down);
                         continue;
@@ -436,6 +440,37 @@ fn draw_view(
             }
         })
     });
+}
+
+/// The CPU twin of the mesh pass: rasterize the scene on the same pixel grid, round to the
+/// offscreen target's f16, and copy the covered pixels.
+fn draw_scene3d(
+    canvas: &mut Canvas,
+    scene: &termarc_render::Scene3D,
+    dest: (Vec2, Vec2),
+    at: &Placement,
+) {
+    let Some((gx, gy, w, h)) = crate::mesh::scene_grid(at, dest) else {
+        return;
+    };
+    let px = termarc_render::mesh::raster::render(scene, w, h);
+    let (lo, hi) = crate::gridview::dest_px(at, dest);
+    let (x0, x1, y0, y1) = canvas.span((lo.x, lo.y), (hi.x, hi.y));
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+            if !inside_clip(at, cx, cy) {
+                continue;
+            }
+            let (sx, sy) = (x as i32 - gx, y as i32 - gy);
+            if sx < 0 || sy < 0 || sx >= w as i32 || sy >= h as i32 {
+                continue;
+            }
+            let c = px[(sy as u32 * w + sx as u32) as usize].map(f16_round);
+            let i = (y * canvas.w + x) as usize;
+            canvas.px[i] = quantize([c[0].min(1.0), c[1].min(1.0), c[2].min(1.0), 1.0]);
+        }
+    }
 }
 
 /// The CPU twin of the light pass: trace the same map, filter it the same way, then
